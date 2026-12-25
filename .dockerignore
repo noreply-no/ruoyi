@@ -1,0 +1,9 @@
+target
+.git
+.github
+frontend/node_modules
+frontend/public
+data
+*.log
+.env
+.workbuddy-ai

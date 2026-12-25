@@ -1,0 +1,21 @@
+{
+  "name": "ruoyi-console-worker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ruoyi（若依）前端 — 运行在 Cloudflare Workers：静态资源 + /api 反向代理到 Cloudflare Tunnel 后端",
+  "scripts": {
+    "dev": "node dev-server.mjs",
+    "check": "node --check src/worker.js && node --check public/app.js && node --check public/human-ui.js && node --check public/llm-workbench.js && node --check public/task-wizard.js && node --check public/agent-workbench.js && node --check public/settings-enhancer.js && node --check public/assets-enhancer.js && node --check public/scope-enhancer.js && node --check public/manage-enhancer.js && node --check public/intel-enhancer.js && node --check public/lateral-workbench.js && node --check public/views-admin.js && node --check public/views-settings.js && node --check public/views-chat.js && node --check public/views-monitor.js && node --check public/views-infra.js && node --check public/views-traffic.js && node --check public/views-agents.js && node --check public/views-intel.js && node --check public/views-findings.js && node --check public/views-ruoyi.js && node --check public/chat-prefs.js && node --check public/ui-utils.js && node --check public/i18n.js && node --check public/artifact-viewer.js && node --check dev-server.mjs && node --check smoke.mjs",
+    "smoke": "node smoke.mjs",
+    "test:unit": "node --test tests/chat-prefs.test.mjs",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "typecheck": "npx -y -p typescript@5.6.3 tsc --noEmit -p tsconfig.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0",
+    "typescript": "^5.6.3"
+  }
+}

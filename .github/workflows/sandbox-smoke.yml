@@ -1,0 +1,117 @@
+name: Sandbox Smoke (Docker)
+
+on:
+  pull_request:
+    paths:
+      - "crates/ruoyi-server/src/sandbox.rs"
+      - "crates/ruoyi-server/src/agent_tools.rs"
+      - "deploy/sandbox/**"
+      - "docker-compose.sandbox.yml"
+      - ".github/workflows/sandbox-smoke.yml"
+  push:
+    branches: [main, master]
+    paths:
+      - "crates/ruoyi-server/src/sandbox.rs"
+      - "deploy/sandbox/**"
+      - "docker-compose.sandbox.yml"
+      - ".github/workflows/sandbox-smoke.yml"
+  workflow_dispatch:
+  schedule:
+    # 每周一 03:30 UTC 构建一次 Kali 沙箱镜像并做工具冒烟，控制免费额度消耗
+    - cron: "30 3 * * 1"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) 轻量快速冒烟（每次相关改动 / PR）：用 debian:bookworm-slim 验证沙箱机制
+  #    隔离网络自动创建、容器创建/复用、/workspace 挂载持久化、docker exec、超时强杀、清理
+  # ---------------------------------------------------------------------------
+  docker-mechanics:
+    name: Docker sandbox mechanics (debian:bookworm-slim)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Docker info
+        run: docker version && docker info --format '{{.ServerVersion}} {{.OperatingSystem}}'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Docker sandbox roundtrip test
+        env:
+          RUOYI_TEST_DOCKER: "1"
+          RUOYI_TEST_SANDBOX_IMAGE: debian:bookworm-slim
+        run: |
+          docker pull "$RUOYI_TEST_SANDBOX_IMAGE"
+          cargo test -p ruoyi-server --lib sandbox::tests::docker_sandbox_roundtrip -- --ignored --nocapture
+
+      - name: Show leftover containers on failure
+        if: failure()
+        run: docker ps -a --filter name=ruoyi-sbx- || true
+
+  # ---------------------------------------------------------------------------
+  # 2) Kali 沙箱镜像构建 + 工具冒烟（仅手动触发 / 每周定时，避免每次 PR 消耗构建分钟）
+  # ---------------------------------------------------------------------------
+  kali-image:
+    name: Build Kali sandbox image & tool smoke
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Kali sandbox image (with GHA cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/sandbox/Dockerfile
+          tags: ruoyi-sandbox:kali
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Tool smoke inside sandbox image
+        run: |
+          docker run --rm ruoyi-sandbox:kali bash -lc '
+            set -e
+            nmap --version | head -n 1
+            nuclei -version | head -n 1
+            sqlmap --version | head -n 1
+            ffuf -V | head -n 1
+            gobuster version | head -n 1
+            smbclient --version | head -n 1
+            python3 --version
+            python3 -c "import impacket; print('impacket ok')"
+            which chisel evil-winrm ldapsearch bloodhound-python nxc || true
+          '
+
+      - name: Sandbox mechanics against Kali image
+        env:
+          RUOYI_TEST_DOCKER: "1"
+          RUOYI_TEST_SANDBOX_IMAGE: ruoyi-sandbox:kali
+        run: |
+          cargo test -p ruoyi-server --lib sandbox::tests::docker_sandbox_roundtrip -- --ignored --nocapture
+
+      - name: Show leftover containers on failure
+        if: failure()
+        run: docker ps -a --filter name=ruoyi-sbx- || true

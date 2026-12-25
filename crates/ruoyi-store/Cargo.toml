@@ -1,0 +1,20 @@
+[package]
+name = "ruoyi-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ruoyi PostgreSQL 持久化（若依系统表 + ruoyi 业务表）与幂等迁移/种子数据，适配 GitHub Actions 跨接棒持久化"
+
+[dependencies]
+bytes.workspace = true
+native-tls.workspace = true
+postgres.workspace = true
+postgres-native-tls.workspace = true
+ruoyi-core = { path = "../ruoyi-core" }
+ruoyi-domain = { path = "../ruoyi-domain" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

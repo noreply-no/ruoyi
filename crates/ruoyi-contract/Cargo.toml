@@ -1,0 +1,9 @@
+[package]
+name = "ruoyi-contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Agent capability-contract policy core (dependency-free) with Kani formal verification harnesses"
+
+[lints]
+workspace = true

@@ -1,0 +1,95 @@
+# =============================================================================
+# egress-guard 出站白名单 compose override（仅 Linux + Docker 生效）
+# =============================================================================
+# 用法（与主 compose 一起生效）：
+#   cp .env.example .env      # 至少改 POSTGRES_PASSWORD
+#   docker compose -f docker-compose.yml -f docker-compose.egress-guard.yml up -d --build
+#
+# 为什么是单独 override 而不是写进主文件：
+#   egress-guard 需要 host 网络模式 + NET_ADMIN 改宿主机防火墙，且会把 ruoyi/postgres
+#   挪到固定子网的专用网络（ARTEX_SUBNET/ARTEX_GATEWAY 必须预先可知）。这些都是
+#   Linux-only 的强约束：Windows/macOS 的 Docker Desktop（docker-compose.windows.yml /
+#   docker-compose.macos.yml）不支持 host 网络模式管理宿主机防火墙，叠加本文件会失败，
+#   因此默认部署保持原样，需要出站白名单的 Linux 部署显式叠加本文件。
+#   详见 docs/egress-guard-部署与运维.md 与 egress-guard/README.md。
+#
+# 架构说明：
+#   - ruoyi / postgres 加入专用桥接网络 ruoyi-guard（固定子网 172.31.250.0/24，
+#     网关 172.31.250.1），ruoyi 的 DNS 指向该网关；
+#   - egress-guard 以 host 网络模式运行（不是该网络的成员），dnsmasq 监听网关地址，
+#     并在宿主机 DOCKER-USER 链上对 ruoyi-guard 子网的出站流量执行白名单过滤；
+#   - 子网内互访（ruoyi→postgres）不受影响（规则只针对离开子网的流量）。
+# 与出口代理的配合：egress-guard 管「能去哪」（目的地 IP 白名单），代理池/mihomo/SSH
+# 跳板管「从哪出」（出口身份）。代理在容器外时，guard 只能放行到代理 IP 的连接，
+# 代理自身的域名解析发生在其本地；代理在容器内时，其上游 IP 同样受本 guard 约束。
+# =============================================================================
+
+services:
+  egress-guard:
+    # 用本地 Dockerfile 构建（alpine 3.20 + dnsmasq/iptables/ipset）；
+    # 稳定后用 image: 固定版本并关闭 build。
+    build:
+      context: ./deploy/egress-guard
+    image: ruoyi-egress-guard:local
+    container_name: ruoyi-egress-guard
+    # host 网络模式：dnsmasq 监听 ruoyi-guard 网络网关 172.31.250.1，
+    # iptables/ipset 直接管理宿主机防火墙（DOCKER-USER 链）。
+    network_mode: host
+    cap_add:
+      - NET_ADMIN   # iptables/ipset 必需
+      - NET_RAW     # DNAT 重定向（raw/nat 表）需要
+    environment:
+      # monitor（默认，只记日志不拦）→ 校准后用 enforce 打开拦截。
+      EGRESS_MODE: ${EGRESS_MODE:-monitor}
+      # 受保护网络与网关：必须与下方 networks.ruoyi-guard 的 subnet/gateway 一致
+      #（变量名沿用上游 ARTEX_* 命名，含义=受保护的 docker 网段）。
+      ARTEX_SUBNET: 172.31.250.0/24
+      ARTEX_GATEWAY: 172.31.250.1
+      # 上游 DNS：空=容器内 /etc/resolv.conf。Docker Desktop/内网环境按需改成
+      # 内网 DNS（如 ${UPSTREAM_DNS:-}）；默认用 Cloudflare 保证基础可用。
+      UPSTREAM_DNS: ${UPSTREAM_DNS:-1.1.1.1,1.0.0.1}
+      # 可选：enforce 下同时封掉子网→网关的非 DNS 流量（关闭宿主代理旁路，改宿主机
+      # INPUT 链，默认关闭）。
+      EGRESS_FILTER_GATEWAY: ${EGRESS_FILTER_GATEWAY:-0}
+      # 放行 IP 自最后解析起保留秒数（默认 6h）。
+      IPSET_TIMEOUT: ${IPSET_TIMEOUT:-21600}
+    volumes:
+      # 白名单清单（base-domains 人工维护；scope-* 由同步脚本自动生成）
+      - ./deploy/egress-guard/lists:/etc/egress-guard:ro
+      # dnsmasq 查询日志落宿主机，供 egress-guard/report.sh 校准
+      - ./deploy/egress-guard/logs:/var/log/egress
+      # pidfile 与 dnsmasq 运行时配置
+      - type: tmpfs
+        target: /run/egress-guard
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /run/egress-guard/dnsmasq.pid && kill -0 \"$$(cat /run/egress-guard/dnsmasq.pid)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ruoyi 主服务：加入受保护网络，DNS 指向 egress-guard 的 dnsmasq。
+  ruoyi:
+    networks:
+      - ruoyi-guard
+    dns:
+      - 172.31.250.1   # = egress-guard dnsmasq 监听地址（ruoyi-guard 网关）
+    depends_on:
+      postgres:
+        condition: service_healthy
+      egress-guard:
+        condition: service_healthy
+
+  # postgres 与 ruoyi 同网段（子网内互访不受 guard 过滤影响；postgres 无需外网）。
+  postgres:
+    networks:
+      - ruoyi-guard
+
+networks:
+  ruoyi-guard:
+    name: ruoyi-guard
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+          gateway: 172.31.250.1

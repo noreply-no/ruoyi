@@ -1,0 +1,86 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  binaries:
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, os: linux, arch: x86_64 }
+          - { runner: macos-14, os: darwin, arch: arm64 }
+          - { runner: windows-latest, os: windows, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release CLI
+        run: cargo build --release -p ruoyi-cli --locked
+      - name: Package (unix)
+        if: matrix.os != 'windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          BIN=target/release/ruoyi
+          [ -f "$BIN" ] || { echo "missing binary"; exit 1; }
+          cp "$BIN" dist/ruoyi
+          chmod 0755 dist/ruoyi
+          cp install.sh .env.example dist/
+          tar -czf "dist/ruoyi-${GITHUB_REF_NAME}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" -C dist ruoyi install.sh .env.example
+          rm -f dist/ruoyi dist/install.sh dist/.env.example
+          bash scripts/release-checksums.sh dist generate
+      - name: Package (windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/ruoyi.exe dist/ruoyi.exe
+          Copy-Item install.sh dist/
+          Copy-Item .env.example dist/
+          Compress-Archive -Path dist/ruoyi.exe,dist/install.sh,dist/.env.example -DestinationPath "dist/ruoyi-${env:GITHUB_REF_NAME}-windows-x86_64.zip" -Force
+          $hash = (Get-FileHash "dist/ruoyi-${env:GITHUB_REF_NAME}-windows-x86_64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ruoyi-${env:GITHUB_REF_NAME}-windows-x86_64.zip" | Out-File -Encoding utf8 dist/SHA256SUMS.windows
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows" ]; then ./target/release/ruoyi.exe version; else ./target/release/ruoyi version; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+
+  release:
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Verify per-platform checksums
+        shell: bash
+        run: |
+          if [ -f dist/SHA256SUMS ]; then (cd dist && sha256sum -c SHA256SUMS); fi
+          if [ -f dist/SHA256SUMS.windows ]; then cat dist/SHA256SUMS.windows; fi
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip \
+            --title "ruoyi $GITHUB_REF_NAME" \
+            --notes "安装：下载对应平台包并校验 SHA256SUMS，解压后运行 ./ruoyi serve。详见 README 与 docs/egress-guard-部署与运维.md。"

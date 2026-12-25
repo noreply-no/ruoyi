@@ -1,0 +1,23 @@
+[package]
+name = "ruoyi-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ruoyi Harness 运行时：EDG 执行决策图 / GDR / CCS / Token 计量 / FreeHand 极简循环 / BabelTele Agent 总线"
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+futures-util = "0.3"
+reqwest.workspace = true
+ruoyi-babeltele = { path = "../ruoyi-babeltele" }
+ruoyi-core = { path = "../ruoyi-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

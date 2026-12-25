@@ -1,0 +1,16 @@
+name = "ruoyi-console"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# 静态资源（纯 HTML/CSS/JS，无需构建步骤）
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[vars]
+# 后端地址：Cloudflare Tunnel 的 Public Hostname
+# 例：https://ruoyi-api.example.com  （Tunnel 指向 GitHub Actions 内的 http://127.0.0.1:8080）
+# 部署前请改成你自己的 Tunnel 域名，或在 Cloudflare Dashboard 的 Worker 变量中覆盖。
+BACKEND_ORIGIN = "https://ruoyi-api.example.com"

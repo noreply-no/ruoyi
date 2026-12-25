@@ -1,0 +1,18 @@
+/target
+/target.truncated-old
+**/*.db
+**/*.db-wal
+**/*.db-shm
+/data
+/.e2e
+/.demo-work
+.env
+*.log
+
+# 不把说明文档推到公开仓库
+README.md
+README.*.md
+README-*.md
+**/README.md
+**/README.*.md
+**/README-*.md

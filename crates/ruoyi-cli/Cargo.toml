@@ -1,0 +1,27 @@
+[package]
+name = "ruoyi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ruoyi（若依）命令行入口：serve / migrate / bt / harness demo / version"
+
+[[bin]]
+name = "ruoyi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+ruoyi-babeltele = { path = "../ruoyi-babeltele" }
+ruoyi-core = { path = "../ruoyi-core" }
+ruoyi-harness = { path = "../ruoyi-harness" }
+ruoyi-server = { path = "../ruoyi-server" }
+ruoyi-store = { path = "../ruoyi-store" }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

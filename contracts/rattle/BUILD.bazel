@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Formal reference specification of ruoyi's pure Agent capability-contract policy core.
+# Build/verify only inside a Rattle workspace on x86-64 Linux (see README.md).
+rattle_library(
+    name = "agent_policy",
+    deps = ["@rattle//library/std"],
+)

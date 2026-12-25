@@ -1,0 +1,34 @@
+# ruoyi 沙箱执行底座（可选叠加）：
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
+# 说明：
+# - ruoyi 容器挂载宿主 docker socket，用于按任务创建/销毁 `ruoyi-sbx-<taskId>` 沙箱容器；
+# - 沙箱网络 `ruoyi-sandbox-net` 独立于管理面网络，沙箱不加入 compose 默认网络；
+# - 首次执行命令时由 ruoyi 自动创建任务容器（镜像 ruoyi-sandbox:kali），任务结束/重置时销毁。
+services:
+  sandbox-image:
+    image: ruoyi-sandbox:kali
+    build:
+      context: ./deploy/sandbox
+      args:
+        INSTALL_BROWSER: ${SANDBOX_BROWSER:-false}
+    entrypoint: ["/bin/sh", "-c", "echo sandbox image ready"]
+    profiles: ["build-only"]
+
+  ruoyi:
+    environment:
+      RUOYI_SANDBOX_ENABLED: "true"
+      RUOYI_SANDBOX_IMAGE: ${RUOYI_SANDBOX_IMAGE:-ruoyi-sandbox:kali}
+      RUOYI_SANDBOX_NETWORK: ${RUOYI_SANDBOX_NETWORK:-ruoyi-sandbox-net}
+      RUOYI_SANDBOX_EXTRA_ARGS: ${RUOYI_SANDBOX_EXTRA_ARGS:-}
+      # ruoyi 在容器内时，docker daemon 需要宿主机绝对路径来挂载任务目录
+      RUOYI_SANDBOX_HOST_DATA_DIR: ${PWD}/data
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data
+
+networks:
+  default:
+    name: ruoyi-net
+  sandbox-net:
+    name: ruoyi-sandbox-net
+    driver: bridge

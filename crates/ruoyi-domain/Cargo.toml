@@ -1,0 +1,16 @@
+[package]
+name = "ruoyi-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ruoyi 领域模型：任务/目标/意图/资产/漏洞/证据/范围控制/拦截规则/证据分级/中文报告"
+
+[dependencies]
+ruoyi-core = { path = "../ruoyi-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+
+[lints]
+workspace = true

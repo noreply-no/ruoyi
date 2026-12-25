@@ -1,0 +1,23 @@
+{
+  "batch": "2026-12-17-static-gates",
+  "toolchain": "1.100.1 / edition 2024",
+  "backend_tests": "95 passed",
+  "frontend_tests": "25 node:test assertions passed (7 files)",
+  "gates": [
+    "cargo fmt --check",
+    "cargo clippy -D warnings",
+    "npm run check",
+    "npm run typecheck",
+    "npm test"
+  ],
+  "i18n_keys_per_locale": 272,
+  "coverage_status": "cargo-llvm-cov 0.9.4 + llvm-tools installed; local Windows GNU toolchain lacks profiler_builtins and disk <10G, lcov generation deferred to CI Linux job (scripts/coverage.sh) which is authoritative",
+  "recheck": {
+    "date": "2026-12-17",
+    "result": "all static/automated gates re-passed after prior usage-limit interruption",
+    "toolchain_note": "host resolves channel 1.100.1 to windows-msvc whose link.exe is unavailable; local verification used cargo +1.100.1-x86_64-pc-windows-gnu; CI/Release unaffected",
+    "backend": "fmt check + clippy -D warnings + cargo test --workspace all pass",
+    "frontend": "check + typecheck + node:test 25/25 pass"
+  },
+  "dual_platform_status": "Pojun/ruoyi paired browser runs, screenshots, UX timing, 72h stability: NOT EXECUTED - see docs/验收跟踪.md"
+}

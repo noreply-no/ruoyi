@@ -1,0 +1,143 @@
+name: Backend + Cloudflare Tunnel
+
+# 后端运行在 GitHub Actions，通过 Cloudflare Tunnel 暴露给 Cloudflare Workers 上的前端。
+# 需要仓库 Secrets：
+#   RUOYI_PG_DSN             远程 PostgreSQL 连接串（必须，保证跨接棒数据不丢）
+#   CLOUDFLARE_TUNNEL_TOKEN  Cloudflare Zero Trust 中该 Tunnel 的 Token（必须）
+#   RUOYI_JWT_SECRET         可选，JWT 签名密钥
+# 可选 Variables：
+#   RUOYI_CORS_ORIGINS       允许跨域的前端来源（默认 *；若前端经 Worker 同源代理可保持 *）
+
+on:
+  workflow_dispatch:
+    inputs:
+      keepalive_minutes:
+        description: "后端保活分钟数（GitHub 单 job 上限 360 分钟，建议 ≤ 350）"
+        required: false
+        default: "30"
+  schedule:
+    # 可选：每 5 小时自动拉起一轮（可在仓库中删除或调整）
+    - cron: "0 */5 * * *"
+
+concurrency:
+  group: ruoyi-backend-tunnel
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: ruoyi backend (Actions) + Cloudflare Tunnel
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      DATABASE_URL: ${{ secrets.RUOYI_PG_DSN }}
+      RUOYI_JWT_SECRET: ${{ secrets.RUOYI_JWT_SECRET }}
+      RUOYI_CORS_ORIGINS: ${{ vars.RUOYI_CORS_ORIGINS || '*' }}
+      RUOYI_DATA_DIR: data
+      RUOYI_ADMIN_USERNAME: ${{ secrets.RUOYI_ADMIN_USERNAME }}
+      RUOYI_ADMIN_PASSWORD: ${{ secrets.RUOYI_ADMIN_PASSWORD }}
+      KEEPALIVE_MINUTES: ${{ github.event.inputs.keepalive_minutes || '30' }}
+    steps:
+      - name: Check required secrets
+        id: check
+        env:
+          CF_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::缺少 secrets.RUOYI_PG_DSN（远程 PostgreSQL 连接串）"
+            missing=1
+          fi
+          if [ -z "$CF_TUNNEL_TOKEN" ]; then
+            echo "::error::缺少 secrets.CLOUDFLARE_TUNNEL_TOKEN（Cloudflare Tunnel Token）"
+            missing=1
+          fi
+          if [ "$missing" = "0" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ok == 'true'
+
+      - name: Setup Rust toolchain
+        if: steps.check.outputs.ok == 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - name: Cache cargo
+        if: steps.check.outputs.ok == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build backend (release)
+        if: steps.check.outputs.ok == 'true'
+        run: cargo build --release -p ruoyi-cli --locked
+
+      - name: Migrate remote PostgreSQL (idempotent)
+        if: steps.check.outputs.ok == 'true'
+        run: ./target/release/ruoyi migrate
+
+      - name: Start backend on 127.0.0.1:8080
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          nohup ./target/release/ruoyi serve --addr 127.0.0.1:8080 > ruoyi-backend.log 2>&1 &
+          echo $! > ruoyi-backend.pid
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8080/health; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/health | jq -e '.status == "UP"'
+
+      - name: Install cloudflared
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
+          chmod +x cloudflared
+          ./cloudflared --version
+
+      - name: Start Cloudflare Tunnel
+        if: steps.check.outputs.ok == 'true'
+        env:
+          CF_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+        run: |
+          # 说明：在 Cloudflare Zero Trust → Networks → Tunnels 中为该 Tunnel 配置 Public Hostname，
+          # 服务指向 http://127.0.0.1:8080；前端 Worker 的 BACKEND_ORIGIN 填该 Public Hostname。
+          nohup ./cloudflared tunnel --no-autoupdate run --token "$CF_TUNNEL_TOKEN" > cloudflared.log 2>&1 &
+          echo $! > cloudflared.pid
+          sleep 6
+          if ! grep -q "Registered tunnel connection" cloudflared.log; then
+            echo "Cloudflare Tunnel 未注册成功："
+            tail -n 60 cloudflared.log
+            exit 1
+          fi
+          echo "Cloudflare Tunnel 已注册连接，后端通过 Public Hostname 对外提供 API。"
+
+      - name: Keepalive with health checks
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          MINUTES="${KEEPALIVE_MINUTES:-30}"
+          case "$MINUTES" in (*[!0-9]*|'') MINUTES=30;; esac
+          if [ "$MINUTES" -gt 350 ]; then MINUTES=350; fi
+          DEADLINE=$(( $(date +%s) + MINUTES * 60 ))
+          echo "后端保活 ${MINUTES} 分钟（health 检查间隔 30s）"
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            if ! curl -sf http://127.0.0.1:8080/health >/dev/null; then
+              echo "::error::后端健康检查失败"
+              tail -n 80 ruoyi-backend.log
+              exit 1
+            fi
+            if ! kill -0 "$(cat cloudflared.pid)" 2>/dev/null; then
+              echo "::error::cloudflared 进程已退出"
+              tail -n 80 cloudflared.log
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "保活结束：后端与 Tunnel 随本 job 结束下线；下一轮 Action 启动后自动恢复。"
+          echo "业务数据与登录会话保存在远程 PostgreSQL，前端无需重新登录、数据不丢失。"
+
+      - name: Dump logs
+        if: always() && steps.check.outputs.ok == 'true'
+        run: |
+          echo "===== ruoyi-backend.log (tail) ====="
+          tail -n 60 ruoyi-backend.log 2>/dev/null || true
+          echo "===== cloudflared.log (tail) ====="
+          tail -n 60 cloudflared.log 2>/dev/null || true

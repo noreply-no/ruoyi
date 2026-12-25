@@ -1,0 +1,91 @@
+#![targets("x86_64-linux")]
+
+//! Formal reference specification of ruoyi's pure Agent capability-contract policy core.
+//!
+//! Mirrors `crates/ruoyi-server/src/agent_contract.rs` (Contract-1: Schema / execution consistency).
+//! The Rust implementation is the production code path; this file records the intended
+//! `requires` / `ensures` invariants in Rattle syntax (Anthropic research preview, x86-64 Linux only).
+//! See `contracts/rattle/README.md` for verification steps and current status (unverified locally).
+
+/// `tool_in_whitelist`: empty whitelist means "all enabled catalog tools"; a non-empty whitelist
+/// requires an exact name match — there is NO fallback-to-all when a non-empty whitelist matches nothing.
+#[total]
+pub fn tool_in_whitelist(whitelist_len: u64, exact_match: bool) -> bool
+    ensures { (whitelist_len ≡ 0) → (result ≡ true) }
+    ensures { (whitelist_len ≢ 0) → (exact_match ≡ true) → (result ≡ true) }
+    ensures { (whitelist_len ≢ 0) → (exact_match ≡ false) → (result ≡ false) }
+{
+    whitelist_len == 0 || exact_match
+}
+
+/// `skill_allowed`: same boundary rule for `enabled_skills`.
+#[total]
+pub fn skill_allowed(bound_len: u64, exact_match: bool) -> bool
+    ensures { (bound_len ≡ 0) → (result ≡ true) }
+    ensures { (bound_len ≢ 0) → (result ≡ exact_match) }
+{
+    bound_len == 0 || exact_match
+}
+
+/// `mcp_allowed`: a server is callable iff directly visible (`effective_agent_mcp`) or unlocked
+/// by a loaded skill's frontmatter `mcps:` declaration (global enablement still enforced by caller).
+#[total]
+pub fn mcp_allowed(direct: bool, unlocked: bool) -> bool
+    ensures { result ≡ (direct || unlocked) }
+{
+    direct || unlocked
+}
+
+/// `effective_run_seconds`: 0 means unlimited; otherwise the minimum of all non-zero caps.
+#[total]
+pub fn effective_run_seconds(agent_run_seconds: u64, task_remaining_secs: u64) -> u64
+    ensures { (agent_run_seconds ≡ 0) → (task_remaining_secs ≡ 0) → (result ≡ 0) }
+    ensures { (agent_run_seconds ≢ 0) → (result ≤ agent_run_seconds) }
+    ensures { (task_remaining_secs ≢ 0) → (result ≤ task_remaining_secs) }
+    ensures { (result ≡ 0) → ((agent_run_seconds ≡ 0) && (task_remaining_secs ≡ 0)) }
+{
+    if agent_run_seconds == 0 {
+        task_remaining_secs
+    } else if task_remaining_secs == 0 {
+        agent_run_seconds
+    } else if agent_run_seconds < task_remaining_secs {
+        agent_run_seconds
+    } else {
+        task_remaining_secs
+    }
+}
+
+/// `apply_defaults_to_args`: defaults only fill missing/null arguments and never overwrite explicit values.
+#[total]
+pub fn default_should_fill(arg_missing_or_null: bool, default_is_null: bool) -> bool
+    ensures { result ≡ (arg_missing_or_null && ¬ default_is_null) }
+{
+    arg_missing_or_null && !default_is_null
+}
+
+/// `bash_enabled`: the harness injects the bash tool only when it is globally enabled AND allowed
+/// by the agent's runtime policy.
+#[total]
+pub fn bash_enabled(globally_enabled: bool, policy_allows: bool) -> bool
+    ensures { result ≡ (globally_enabled && policy_allows) }
+{
+    globally_enabled && policy_allows
+}
+
+/// `bitmask_contains`: membership test for allow-mask encodings (`bit_and` in AnTT clauses).
+#[total]
+pub fn bitmask_contains(mask: u64, flag: u64) -> bool
+    requires { flag ≢ 0 }
+    ensures { result ≡ (bit_and mask flag ≢ 0) }
+{
+    (mask & flag) != 0
+}
+
+/// `agent_score_better`: an agent candidate wins only when enabled and strictly higher scored
+/// (ties keep the earlier priority entry).
+#[total]
+pub fn agent_score_better(candidate_enabled: bool, candidate_score: u64, best_score: u64) -> bool
+    ensures { result ≡ (candidate_enabled && (best_score < candidate_score)) }
+{
+    candidate_enabled && best_score < candidate_score
+}

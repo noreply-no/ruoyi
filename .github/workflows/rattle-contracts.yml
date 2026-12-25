@@ -1,0 +1,79 @@
+name: Agent Contract & Rattle Reference
+
+# 手动触发：
+# - contract-rust-tests：在 GitHub 托管 ubuntu-latest 上运行 Rust 契约守卫层单元测试（无需数据库）
+# - rattle-verify（仅 run_rattle=true 且自托管 x86-64 Linux runner 可用时）：用 Rattle 验证
+#   contracts/rattle 形式化参考规格。Rattle 编译器自举需 32 GiB 内存 / 4-6 小时，
+#   托管 ubuntu-latest（16 GiB）不满足要求，因此默认不运行。
+on:
+  workflow_dispatch:
+    inputs:
+      run_rattle:
+        description: "在自托管 x86-64 Linux runner 上运行 Rattle 规格验证（需要 >=32 GiB RAM 且已构建 rattle/bazel）"
+        required: false
+        default: false
+        type: boolean
+      rattle_dir:
+        description: "自托管 runner 上 Rattle 源码/工作区路径（已执行 ./bootstrap.sh）"
+        required: false
+        default: "/opt/rattle"
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  contract-rust-tests:
+    name: Rust contract guard unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Agent contract policy unit tests (pure, no DB)
+        run: cargo test -p ruoyi-server --lib agent_contract::tests --locked -- --nocapture
+
+      - name: Harness runtime budget/timeout unit tests
+        run: cargo test -p ruoyi-harness --lib --locked
+
+  rattle-verify:
+    name: Rattle formal spec verification (self-hosted x86-64 Linux)
+    if: ${{ inputs.run_rattle == true }}
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Rattle toolchain prerequisites
+        env:
+          RATTLE_DIR: ${{ inputs.rattle_dir }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$RATTLE_DIR" ]; then
+            echo "::error::RATTLE_DIR=$RATTLE_DIR 不存在；请在自托管 x86-64 Linux runner（>=32 GiB RAM）上克隆 Rattle 并执行 ./bootstrap.sh"
+            exit 1
+          fi
+          if ! command -v bazel >/dev/null 2>&1; then
+            echo "::error::未找到 bazel（Bazelisk）；请先安装并确保 bazel 在 PATH 中"
+            exit 1
+          fi
+          echo "Rattle workspace: $RATTLE_DIR"
+          echo "Memory (GiB): $(awk '/MemTotal/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)"
+
+      - name: Copy reference spec into Rattle workspace and verify contracts
+        env:
+          RATTLE_DIR: ${{ inputs.rattle_dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RATTLE_DIR/contracts/agent_policy"
+          cp -r contracts/rattle/. "$RATTLE_DIR/contracts/agent_policy/"
+          cd "$RATTLE_DIR"
+          # 完整证明（非 --unproved）：失败即代表规格或证明尚未完成，不得放宽契约绕过
+          bazel build //contracts/agent_policy:agent_policy

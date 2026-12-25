@@ -1,0 +1,50 @@
+name: macos-install-smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - "install.sh"
+      - "scripts/release-checksums.sh"
+      - ".github/workflows/macos-install-smoke.yml"
+  pull_request:
+    paths:
+      - "install.sh"
+      - "scripts/release-checksums.sh"
+      - ".github/workflows/macos-install-smoke.yml"
+
+jobs:
+  smoke:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package release binary
+        run: |
+          cargo build --release -p ruoyi-cli --locked
+          mkdir -p dist
+          cp target/release/ruoyi dist/ruoyi
+          cp install.sh .env.example dist/
+          tar -czf dist/ruoyi-macos-smoke.tar.gz -C dist ruoyi install.sh .env.example
+          bash scripts/release-checksums.sh dist generate
+          bash scripts/release-checksums.sh dist verify
+      - name: Run install.sh from verified tarball
+        run: |
+          set -e
+          export RUOYI_INSTALL_DIR="$RUNNER_TEMP/ruoyi-bin"
+          export RUOYI_SKIP_MIGRATE=1
+          export RUOYI_BINARY_URL="file://$PWD/dist/ruoyi-macos-smoke.tar.gz"
+          bash install.sh
+      - name: Verify installed binary
+        run: |
+          set -e
+          "$RUNNER_TEMP/ruoyi-bin/ruoyi" version
+          "$RUNNER_TEMP/ruoyi-bin/ruoyi" --help
+          test -x "$RUNNER_TEMP/ruoyi-bin/ruoyi"
+          echo "macOS install smoke OK"

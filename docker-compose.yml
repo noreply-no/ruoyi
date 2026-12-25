@@ -1,0 +1,66 @@
+# ruoyi（若依）本地 / 单机 Docker Compose 编排
+# 前端控制台仍部署在 Cloudflare Workers（frontend/），通过 Cloudflare Tunnel 指向本服务的 8080；
+# 也可以把 BACKEND_ORIGIN 指到 http://<本机>:8080 做本地联调（frontend/dev-server.mjs）。
+#
+# 用法：
+#   docker compose up -d --build
+#   docker compose logs -f ruoyi
+#   默认账号 admin / admin123（首次启动自动 migrate + 幂等种子数据）
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ruoyi
+      POSTGRES_PASSWORD: ruoyi
+      POSTGRES_DB: ruoyi
+    volumes:
+      - ruoyi-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ruoyi -d ruoyi"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  ruoyi:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ruoyi migrate && ruoyi serve"]
+    environment:
+      RUOYI_ADDR: 0.0.0.0:8080
+      # 外部 PostgreSQL 连接串（GitHub Actions 场景改为远程库 DSN，例如 sslmode=require）
+      RUOYI_PG_DSN: ${RUOYI_PG_DSN:-postgres://ruoyi:ruoyi@postgres:5432/ruoyi?sslmode=disable}
+      RUOYI_PG_SSL_ACCEPT_INVALID: ${RUOYI_PG_SSL_ACCEPT_INVALID:-false}
+      RUOYI_DATA_DIR: /data
+      RUOYI_JWT_SECRET: ${RUOYI_JWT_SECRET:-ruoyi-rust-jwt-secret-change-me-in-production-0123456789abcdef}
+      RUOYI_CAPTCHA_ENABLED: ${RUOYI_CAPTCHA_ENABLED:-true}
+      RUOYI_ADMIN_HOST_ALLOW: ${RUOYI_ADMIN_HOST_ALLOW:-}
+      RUOYI_ADMIN_PATH_PREFIX: ${RUOYI_ADMIN_PATH_PREFIX:-}
+      RUOYI_PUBLIC_BASE_URL: ${RUOYI_PUBLIC_BASE_URL:-}
+      RUOYI_CORS_ORIGINS: ${RUOYI_CORS_ORIGINS:-*}
+      RUOYI_BABELTELE_TIER: ${RUOYI_BABELTELE_TIER:-BT-L2}
+      # LLM 通道（可空，mock 模式离线可用）
+      RUOYI_LLM_BASE_URL: ${RUOYI_LLM_BASE_URL:-}
+      RUOYI_LLM_API_KEY: ${RUOYI_LLM_API_KEY:-}
+      RUOYI_LLM_MODEL: ${RUOYI_LLM_MODEL:-}
+      # P2 可观测 / 自更新 / 宿主环境
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RUOYI_UPDATE_URL: ${RUOYI_UPDATE_URL:-}
+      RUOYI_HOST_INSTALL_CMD: ${RUOYI_HOST_INSTALL_CMD:-}
+      RUOYI_ALLOW_INSTALL: ${RUOYI_ALLOW_INSTALL:-false}
+      RUOYI_UPDATE_EXEC: ${RUOYI_UPDATE_EXEC:-false}
+      RUOYI_HOSTD_ENABLED: ${RUOYI_HOSTD_ENABLED:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${RUOYI_PORT:-8080}:8080"
+    volumes:
+      - ruoyi-data:/data
+    restart: unless-stopped
+
+volumes:
+  ruoyi-pgdata:
+  ruoyi-data:

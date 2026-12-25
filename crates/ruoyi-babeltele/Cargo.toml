@@ -1,0 +1,17 @@
+[package]
+name = "ruoyi-babeltele"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ruoyi BabelTele（巴别语）BT-Spec v1.0 协议实现：编解码、压缩档位、保真闸门、审计网关与 Agent 强制通信通道"
+
+[dependencies]
+once_cell.workspace = true
+regex.workspace = true
+ruoyi-core = { path = "../ruoyi-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

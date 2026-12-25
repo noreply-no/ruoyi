@@ -1,0 +1,59 @@
+name: cleanup-runs
+
+# 定时清理 Actions 运行记录：只保留最新 3 条（含正在运行/排队的记录），
+# 其余已完成的旧记录自动删除；分页循环删除，确保无论积压多少条最终都 ≤ 3。
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cleanup-runs
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Keep only latest 3 workflow runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          REPO="${GITHUB_REPOSITORY}"
+          echo "repo=${REPO} current_run=${GITHUB_RUN_ID}"
+          for pass in 1 2 3 4 5 6 7 8 9 10; do
+            gh api "repos/${REPO}/actions/runs?per_page=100" \
+              --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | "\(.id) \(.status)"' \
+              > /tmp/runs.txt 2>/dev/null || true
+            total=$(wc -l < /tmp/runs.txt | tr -d ' ')
+            echo "pass ${pass}: runs listed ${total}"
+            [ "${total}" -le 3 ] && break
+            n=0
+            deleted=0
+            while read -r id status; do
+              [ -z "$id" ] && continue
+              n=$((n + 1))
+              if [ "$n" -le 3 ]; then
+                echo "keep #${n} ${id} (${status})"
+                continue
+              fi
+              if [ "$status" = "completed" ]; then
+                if gh api -X DELETE "repos/${REPO}/actions/runs/${id}" >/dev/null 2>&1; then
+                  deleted=$((deleted + 1))
+                else
+                  echo "skip ${id} (delete failed)"
+                fi
+              else
+                echo "keep active ${id} (${status})"
+              fi
+            done < /tmp/runs.txt
+            echo "pass ${pass}: deleted ${deleted}"
+            [ "${deleted}" -eq 0 ] && break
+          done
+          echo "✓ cleanup done (keep <= 3)"

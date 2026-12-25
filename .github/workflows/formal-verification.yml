@@ -1,0 +1,36 @@
+name: Formal Verification (Kani)
+
+# 在 GitHub 托管 ubuntu-latest 上对纯策略契约核心 `ruoyi-contract` 做 Kani 有界模型检验：
+# 对 `kani::any()` 符号输入验证所有输入均满足 Contract-1 不变量（非采样测试）。
+# Rattle 参考规格验证（contracts/rattle）需自托管 >=32 GiB x86-64 Linux runner，见 rattle-contracts.yml。
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kani-contract-core:
+    name: Kani model checking (ruoyi-contract)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Kani verifier
+        run: |
+          cargo +stable install --locked kani-verifier
+          cargo-kani setup
+
+      - name: Run Kani proofs on pure contract policy core
+        working-directory: crates/ruoyi-contract
+        run: cargo-kani --output-format=terse

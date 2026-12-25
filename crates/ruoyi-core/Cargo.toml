@@ -1,0 +1,22 @@
+[package]
+name = "ruoyi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ruoyi 核心基础类型：若依统一响应、分页、错误码、加密与 JWT 基础"
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
