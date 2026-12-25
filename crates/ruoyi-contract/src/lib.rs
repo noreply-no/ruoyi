@@ -606,17 +606,17 @@ mod proofs {
         assert_eq!(r, c.is_ascii_alphanumeric() || c == '_' || c == '-');
         if r {
             assert!(
-                ('a'..='z').contains(&c)
-                    || ('A'..='Z').contains(&c)
-                    || ('0'..='9').contains(&c)
+                (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
                     || c == '_'
                     || c == '-'
             );
             assert!(c.is_ascii());
         } else {
-            assert!(!('a'..='z').contains(&c));
-            assert!(!('A'..='Z').contains(&c));
-            assert!(!('0'..='9').contains(&c));
+            assert!(!(c >= 'a' && c <= 'z'));
+            assert!(!(c >= 'A' && c <= 'Z'));
+            assert!(!(c >= '0' && c <= '9'));
             assert!(c != '_' && c != '-');
         }
     }
