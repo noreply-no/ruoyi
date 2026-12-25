@@ -57,8 +57,11 @@ impl RuntimeGrants {
 
 /// 纯策略函数由 `ruoyi-contract` 提供（Kani 形式化验证目标），此处统一 re-export 保持调用方路径不变。
 pub use ruoyi_contract::{
-    agent_score_better, bash_enabled, canonical_agent_key, effective_run_seconds, mcp_allowed,
-    parse_skill_mcps, skill_allowed, whitelist_permits,
+    McpDenyReason, agent_score_better, bash_enabled, canonical_agent_key, custom_tool_name_char_ok,
+    custom_tool_name_len_ok, custom_tool_name_ok_flags, effective_run_seconds, mcp_allowed,
+    mcp_server_gate, mcp_visibility_flags, parse_skill_mcps, policy_allows_tool,
+    should_include_tool_in_schema, skill_allowed, visible_limit_active, visible_needs_search_tools,
+    whitelist_permits,
 };
 
 /// `requires`：`tool` 非空，`allowed` 为已计算好的运行期允许工具集。
@@ -79,11 +82,13 @@ pub fn mcp_visible_to_agent(visibility_agents: &str, agent_key: &str) -> bool {
         _ => Vec::new(),
     };
     if list.is_empty() {
-        return true;
+        return mcp_visibility_flags(true, false, false, false);
     }
     let canonical = canonical_agent_key(agent_key);
-    list.iter()
-        .any(|v| v == "*" || v == agent_key || v == &canonical)
+    let has_star = list.iter().any(|v| v == "*");
+    let has_exact = list.iter().any(|v| v == agent_key);
+    let has_canonical = list.iter().any(|v| v == &canonical);
+    mcp_visibility_flags(false, has_star, has_exact, has_canonical)
 }
 
 #[derive(Clone, Debug)]
@@ -156,7 +161,8 @@ pub fn apply_tool_overrides(
             continue;
         };
         let ov = overrides.get(&fname);
-        if !keep_disabled && !ov.map(|o| o.enabled).unwrap_or(true) {
+        let globally_enabled = ov.map(|o| o.enabled).unwrap_or(true);
+        if !should_include_tool_in_schema(keep_disabled, globally_enabled) {
             continue;
         }
         if let Some(obj) = s.get_mut("function").and_then(|f| f.as_object_mut()) {
@@ -293,14 +299,17 @@ pub fn agent_policy_allows(
     tool: &str,
 ) -> bool {
     let overrides = load_tool_overrides(state);
-    if !tool_globally_enabled(&overrides, tool) {
-        return false;
-    }
+    let globally_enabled = tool_globally_enabled(&overrides, tool);
     match policy_override {
-        Some(set) => tool_in_set(set, tool),
-        None => tool_in_set(
-            &agent_base_allowed_names(state, agent_key, Some(grants)),
-            tool,
+        Some(set) => policy_allows_tool(globally_enabled, true, tool_in_set(set, tool), false),
+        None => policy_allows_tool(
+            globally_enabled,
+            false,
+            false,
+            tool_in_set(
+                &agent_base_allowed_names(state, agent_key, Some(grants)),
+                tool,
+            ),
         ),
     }
 }
@@ -327,45 +336,56 @@ pub fn mcp_server_allowed_for_agent(
     server_name: &str,
 ) -> Result<(), String> {
     let overrides = load_tool_overrides(state);
-    if !tool_globally_enabled(&overrides, "mcp_call") {
-        return Err("MCP 调用工具已被全局停用".into());
-    }
-    if !agent_policy_allows(state, agent_key, policy_override, grants, "mcp_call") {
-        return Err(format!(
-            "MCP 工具 mcp_call 不在 Agent {agent_key} 的可用工具范围内"
-        ));
-    }
+    let mcp_tool_globally_enabled = tool_globally_enabled(&overrides, "mcp_call");
+    let mcp_tool_allowed_for_agent =
+        agent_policy_allows(state, agent_key, policy_override, grants, "mcp_call");
     let effective: BTreeSet<String> = effective_agent_mcp(state, agent_key).into_iter().collect();
     let unlocked: BTreeSet<String> = grants
         .unlocked_mcp_names()
         .into_iter()
         .filter(|m| mcp_server_enabled(state, m))
         .collect();
-    if !mcp_allowed(&effective, &unlocked, server_name) {
-        return Err(format!(
-            "MCP 服务「{server_name}」未授权给 Agent {agent_key}（不在 enabled_mcp 中，也未由已加载技能的 mcps: 解锁）"
-        ));
-    }
-    let Some(row) = state
+    let server_authorized = mcp_allowed(&effective, &unlocked, server_name);
+    let row = state
         .db
         .query_one(
             "SELECT enabled, visibility_agents FROM biz_mcp_server WHERE name = ?",
             &[json!(server_name)],
         )
-        .map_err(|e| e.to_string())?
-    else {
-        return Err(format!("MCP 服务「{server_name}」不存在"));
-    };
-    if row["enabled"].as_i64().unwrap_or(0) == 0 {
-        return Err(format!("MCP 服务「{server_name}」已停用"));
-    }
-    let vis = row["visibility_agents"].as_str().unwrap_or("[]");
-    if !mcp_visible_to_agent(vis, agent_key) {
-        return Err(format!(
+        .map_err(|e| e.to_string())?;
+    let server_exists = row.is_some();
+    let server_enabled = row
+        .as_ref()
+        .map(|r| r["enabled"].as_i64().unwrap_or(0) != 0)
+        .unwrap_or(false);
+    let vis = row
+        .as_ref()
+        .and_then(|r| r["visibility_agents"].as_str())
+        .unwrap_or("[]");
+    let visible_to_agent = mcp_visible_to_agent(vis, agent_key);
+
+    mcp_server_gate(
+        mcp_tool_globally_enabled,
+        mcp_tool_allowed_for_agent,
+        server_authorized,
+        server_exists,
+        server_enabled,
+        visible_to_agent,
+    )
+    .map_err(|reason| match reason {
+        McpDenyReason::ToolDisabled => "MCP 调用工具已被全局停用".into(),
+        McpDenyReason::ToolNotAllowed => {
+            format!("MCP 工具 mcp_call 不在 Agent {agent_key} 的可用工具范围内")
+        }
+        McpDenyReason::NotAuthorized => format!(
+            "MCP 服务「{server_name}」未授权给 Agent {agent_key}（不在 enabled_mcp 中，也未由已加载技能的 mcps: 解锁）"
+        ),
+        McpDenyReason::ServerMissing => format!("MCP 服务「{server_name}」不存在"),
+        McpDenyReason::ServerDisabled => format!("MCP 服务「{server_name}」已停用"),
+        McpDenyReason::VisibilityExcluded => format!(
             "MCP 服务「{server_name}」的 visibility_agents 不包含 Agent {agent_key}"
-        ));
-    }
-    Ok(())
+        ),
+    })
 }
 
 #[cfg(test)]

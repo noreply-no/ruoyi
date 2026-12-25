@@ -20,10 +20,10 @@ pub struct CustomToolDef {
 
 fn custom_name_ok(name: &str) -> bool {
     let n = name.trim();
-    !n.is_empty()
-        && n.len() <= 64
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    let all_chars_ok = n
+        .chars()
+        .all(crate::agent_contract::custom_tool_name_char_ok);
+    crate::agent_contract::custom_tool_name_ok_flags(n.len(), all_chars_ok)
 }
 
 /// 内建工具名缓存（用于防止自定义工具覆盖平台内建工具）。

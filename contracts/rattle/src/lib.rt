@@ -2,10 +2,10 @@
 
 //! Formal reference specification of ruoyi's pure Agent capability-contract policy core.
 //!
-//! Mirrors `crates/ruoyi-server/src/agent_contract.rs` (Contract-1: Schema / execution consistency).
-//! The Rust implementation is the production code path; this file records the intended
-//! `requires` / `ensures` invariants in Rattle syntax (Anthropic research preview, x86-64 Linux only).
-//! See `contracts/rattle/README.md` for verification steps and current status (unverified locally).
+//! Mirrors `crates/ruoyi-contract/src/lib.rs` (re-exported via `agent_contract.rs`, Contract-1:
+//! Schema / execution consistency). The Rust implementation is the production code path; this
+//! file records the intended `requires` / `ensures` invariants in Rattle syntax (Anthropic research
+//! preview, x86-64 Linux only). See `contracts/rattle/SPEC.md` for verification steps and status.
 
 /// `tool_in_whitelist`: empty whitelist means "all enabled catalog tools"; a non-empty whitelist
 /// requires an exact name match — there is NO fallback-to-all when a non-empty whitelist matches nothing.
@@ -36,22 +36,25 @@ pub fn mcp_allowed(direct: bool, unlocked: bool) -> bool
     direct || unlocked
 }
 
-/// `effective_run_seconds`: 0 means unlimited; otherwise the minimum of all non-zero caps.
+/// `effective_run_seconds`: 0 means unlimited; otherwise the minimum of all non-zero caps,
+/// with the agent's own positive cap clamped to 86400 seconds (task cap is not capped by 86400).
+/// Mirrors `ruoyi_contract::effective_run_seconds` for non-negative `u64` inputs.
 #[total]
 pub fn effective_run_seconds(agent_run_seconds: u64, task_remaining_secs: u64) -> u64
     ensures { (agent_run_seconds ≡ 0) → (task_remaining_secs ≡ 0) → (result ≡ 0) }
     ensures { (agent_run_seconds ≢ 0) → (result ≤ agent_run_seconds) }
+    ensures { (agent_run_seconds ≢ 0) → (result ≤ 86400) }
     ensures { (task_remaining_secs ≢ 0) → (result ≤ task_remaining_secs) }
     ensures { (result ≡ 0) → ((agent_run_seconds ≡ 0) && (task_remaining_secs ≡ 0)) }
 {
     if agent_run_seconds == 0 {
         task_remaining_secs
     } else if task_remaining_secs == 0 {
-        agent_run_seconds
+        if agent_run_seconds < 86400 { agent_run_seconds } else { 86400 }
     } else if agent_run_seconds < task_remaining_secs {
-        agent_run_seconds
+        if agent_run_seconds < 86400 { agent_run_seconds } else { 86400 }
     } else {
-        task_remaining_secs
+        if task_remaining_secs < 86400 { task_remaining_secs } else { 86400 }
     }
 }
 
@@ -88,4 +91,74 @@ pub fn agent_score_better(candidate_enabled: bool, candidate_score: u64, best_sc
     ensures { result ≡ (candidate_enabled && (best_score < candidate_score)) }
 {
     candidate_enabled && best_score < candidate_score
+}
+
+/// `policy_allows_tool`: runtime tool gate (`agent_policy_allows`). Global disablement always wins;
+/// an explicit `policy_override` (planner / mainagent / side question) is exclusive and never falls
+/// back to `in_base_allowed`; otherwise `in_base_allowed` decides.
+#[total]
+pub fn policy_allows_tool(globally_enabled: bool, has_policy_override: bool, in_policy_override: bool, in_base_allowed: bool) -> bool
+    ensures { (globally_enabled ≡ false) → (result ≡ false) }
+    ensures { (globally_enabled ≡ true) → (has_policy_override ≡ true) → (result ≡ in_policy_override) }
+    ensures { (globally_enabled ≡ true) → (has_policy_override ≡ false) → (result ≡ in_base_allowed) }
+{
+    if !globally_enabled {
+        false
+    } else if has_policy_override {
+        in_policy_override
+    } else {
+        in_base_allowed
+    }
+}
+
+/// `should_include_tool_in_schema`: schema filter (`apply_tool_overrides`). Only `keep_disabled`
+/// (management view) may show globally disabled tools; agent schema assembly excludes them.
+#[total]
+pub fn should_include_tool_in_schema(keep_disabled: bool, globally_enabled: bool) -> bool
+    ensures { result ≡ (keep_disabled || globally_enabled) }
+    ensures { (keep_disabled ≡ false) → (result ≡ globally_enabled) }
+{
+    keep_disabled || globally_enabled
+}
+
+/// `mcp_visibility_flags`: `visibility_agents` predicate after parsing the JSON array and computing
+/// membership flags for `"*"`, raw `agent_key`, and canonical agent key.
+#[total]
+pub fn mcp_visibility_flags(list_is_empty: bool, has_star: bool, has_exact: bool, has_canonical: bool) -> bool
+    ensures { (list_is_empty ≡ true) → (result ≡ true) }
+    ensures { (list_is_empty ≡ false) → (result ≡ (has_star || has_exact || has_canonical)) }
+{
+    if list_is_empty {
+        true
+    } else {
+        has_star || has_exact || has_canonical
+    }
+}
+
+/// `mcp_server_gate_ok`: boolean form of the six-gate MCP check (`mcp_server_gate` in Rust).
+/// A skill's `mcps:` unlock can only make `server_authorized` true — it cannot override
+/// `mcp_tool_globally_enabled`, `mcp_tool_allowed_for_agent`, `server_enabled` or `visible_to_agent`.
+#[total]
+pub fn mcp_server_gate_ok(mcp_tool_globally_enabled: bool, mcp_tool_allowed_for_agent: bool, server_authorized: bool, server_exists: bool, server_enabled: bool, visible_to_agent: bool) -> bool
+    ensures { result ≡ (mcp_tool_globally_enabled && mcp_tool_allowed_for_agent && server_authorized && server_exists && server_enabled && visible_to_agent) }
+{
+    mcp_tool_globally_enabled && mcp_tool_allowed_for_agent && server_authorized && server_exists && server_enabled && visible_to_agent
+}
+
+/// `visible_needs_search_tools`: append `search_tools` after visibility trimming only when trimming
+/// is active AND the prefix does not already contain it (no duplicate tool names in ModelRequest.tools).
+#[total]
+pub fn visible_needs_search_tools(limit: u64, catalog_len: u64, search_tools_in_prefix: bool) -> bool
+    ensures { result ≡ ((limit ≢ 0) && (limit < catalog_len) && (¬ search_tools_in_prefix)) }
+{
+    limit != 0 && limit < catalog_len && !search_tools_in_prefix
+}
+
+/// `should_append_dynamic_tool`: harness per-turn dynamic tool merge never duplicates names or
+/// appends unnamed tools.
+#[total]
+pub fn should_append_dynamic_tool(name_empty: bool, already_present: bool) -> bool
+    ensures { result ≡ (¬ name_empty && ¬ already_present) }
+{
+    !name_empty && !already_present
 }

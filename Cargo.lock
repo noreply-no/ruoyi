@@ -1969,6 +1969,7 @@ dependencies = [
  "futures-util",
  "reqwest",
  "ruoyi-babeltele",
+ "ruoyi-contract",
  "ruoyi-core",
  "serde",
  "serde_json",

@@ -11,6 +11,7 @@ chrono.workspace = true
 futures-util = "0.3"
 reqwest.workspace = true
 ruoyi-babeltele = { path = "../ruoyi-babeltele" }
+ruoyi-contract = { path = "../ruoyi-contract" }
 ruoyi-core = { path = "../ruoyi-core" }
 serde.workspace = true
 serde_json.workspace = true

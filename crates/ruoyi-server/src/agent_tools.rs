@@ -576,11 +576,12 @@ pub fn visible_tool_specs() -> Vec<Value> {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
-    if limit == 0 || limit >= all.len() {
+    if !crate::agent_contract::visible_limit_active(limit, all.len()) {
         return all;
     }
     let mut core: Vec<Value> = all.iter().take(limit).cloned().collect();
-    if !core.iter().any(|s| spec_name(s) == "search_tools") {
+    let in_prefix = core.iter().any(|s| spec_name(s) == "search_tools");
+    if crate::agent_contract::visible_needs_search_tools(limit, all.len(), in_prefix) {
         core.push(search_tools_spec());
     }
     core

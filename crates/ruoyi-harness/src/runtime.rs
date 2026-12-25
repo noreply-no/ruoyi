@@ -1162,7 +1162,8 @@ where
 {
     for t in extra {
         let name = tool_spec_name(&t);
-        if name.is_empty() || base.iter().any(|b| tool_spec_name(b) == name) {
+        let already_present = base.iter().any(|b| tool_spec_name(b) == name);
+        if !ruoyi_contract::should_append_dynamic_tool(name.is_empty(), already_present) {
             continue;
         }
         base.push(t);

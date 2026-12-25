@@ -1,8 +1,9 @@
 # Rattle 形式化契约参考规格（Agent 策略核心）
 
-本目录是 ruoyi-main「Agent 能力契约守卫层」纯策略函数的 **Rattle 形式化参考规格**，对应 Rust 生产实现
-`crates/ruoyi-server/src/agent_contract.rs`。Rust 实现是唯一在运行时执行的代码；Rattle 规格用于记录并（在具备
-工具链的 x86-64 Linux 环境）机械验证 Contract-1（Schema / 执行一致性）的纯策略不变量。
+本目录是 ruoyi-main「Agent 能力契约守卫层」纯策略函数的 **Rattle 形式化参考规格**，对应零依赖 Rust 纯策略核心
+`crates/ruoyi-contract/src/lib.rs`（由 `crates/ruoyi-server/src/agent_contract.rs` re-export 并接入 Schema 装配、
+`execute_raw` 运行期门禁、MCP 门禁、自定义工具校验、可见性裁剪与 Harness 动态工具合并）。Rust 实现是唯一在运行时执行的
+代码；Rattle 规格用于记录并（在具备工具链的 x86-64 Linux 环境）机械验证 Contract-1（Schema / 执行一致性）的纯策略不变量。
 
 > **当前状态（如实说明）**：本目录的 Rattle 规格文件**未在本机编译或证明**（Windows 环境无 Rattle 编译器；
 > Rattle 仅支持 `x86_64-linux`，自举需 4–6 小时、32 GiB 内存）。GitHub 托管 `ubuntu-latest`（16 GiB）不满足
@@ -12,16 +13,33 @@
 
 ## 规格与 Rust 实现的对应关系
 
-| Rattle 函数 (`src/lib.rt`) | Rust 实现 (`agent_contract.rs`) | 不变量 |
+下表中的纯策略函数位于 `crates/ruoyi-contract/src/lib.rs`，并由 `.github/workflows/formal-verification.yml`
+在 GitHub 托管 runner 上使用 Kani 做有界模型检验（`#[cfg(kani)] mod proofs` 共 16 个 proof harness）。
+
+| Rattle 函数 (`src/lib.rt`) | Rust 纯函数（`ruoyi-contract`）与生产接线点 | 不变量 / Kani 证明 |
 |---|---|---|
-| `tool_in_whitelist` | `agent_base_allowed_names` + `agent_policy_allows` | 白名单为空=全部启用目录；非空严格精确匹配，**无「过滤为空回退全量」** |
-| `skill_allowed` | `skill_allowed` | `enabled_skills` 为空=全部启用技能；非空仅绑定技能可检索/加载 |
-| `mcp_allowed` | `mcp_allowed` | 直接可见 ∪ 技能 `mcps:` 解锁；全局停用由调用方额外约束 |
-| `effective_run_seconds` | `effective_run_seconds` | 0=不限；否则不超过任一非零上限（Agent `run_seconds` 与任务 `minute_budget` 剩余取最小） |
-| `default_should_fill` | `apply_defaults_to_args` | 默认值只补齐缺失/null 参数，绝不覆盖显式传参 |
-| `bash_enabled` | `execute_intent` 的 `bash_enabled` | Harness 仅在全局启用且策略允许时注入 `bash` Schema |
+| `tool_in_whitelist` | `whitelist_permits`（`agent_base_allowed_names` + `agent_policy_allows`） | 白名单为空=全部启用目录；非空严格精确匹配，**无「过滤为空回退全量」** |
+| `skill_allowed` | `skill_allowed`（字符串集合查找由单元测试覆盖） | `enabled_skills` 为空=全部启用技能；非空仅绑定技能可检索/加载 |
+| `mcp_allowed` | `mcp_allowed` / `mcp_allowed_flags`（`mcp_call` 与 MCP 门禁） | 直接可见 ∪ 技能 `mcps:` 解锁 |
+| `effective_run_seconds` | `effective_run_seconds` / `effective_run_seconds_capped` | 0=不限；不超过任一非零上限；**Agent 正上限钳制到 86400s**（任务上限不受 86400 限制；Rattle 侧参数为 `u64` 非负，Rust 侧 `<=0` 的负数归一为 0 由单元测试覆盖） |
+| `default_should_fill` | `default_should_fill`（`apply_defaults_to_args`） | 默认值只补齐缺失/null 参数，绝不覆盖显式传参 |
+| `bash_enabled` | `bash_enabled` | Harness 仅在全局启用且策略允许时注入 `bash` Schema |
 | `bitmask_contains` | （允许掩码编码的等价参考） | 位与判定成员关系 |
-| `agent_score_better` | `select_agent_for_intent` | 仅启用且分数严格更高才替换候选（同分保留优先级靠前项） |
+| `agent_score_better` | `agent_score_better`（`select_agent_for_intent`） | 仅启用且分数严格更高才替换候选（同分保留优先级靠前项） |
+| `policy_allows_tool` | `policy_allows_tool`（`agent_policy_allows`，Schema/执行共用） | 全局停用恒拒绝；有 `policy_override` 时独占判定、不回退 base；无 override 看 base |
+| `should_include_tool_in_schema` | `should_include_tool_in_schema`（`apply_tool_overrides`） | Agent Schema（`keep_disabled=false`）与运行期门禁在「全局停用」上严格一致 |
+| `mcp_visibility_flags` | `mcp_visibility_flags`（`mcp_visible_to_agent`） | `visibility_agents` 空列表放行全部；非空仅 `"*"` / 原 key / canonical key 命中 |
+| `mcp_server_gate_ok` | `mcp_server_gate` + `McpDenyReason`（`mcp_server_allowed_for_agent`） | 六重门禁合取成立才 Ok，拒绝原因匹配首个失败门禁；**技能 `mcps:` 解锁不能绕过全局停用** |
+| `visible_needs_search_tools` | `visible_needs_search_tools` + `visible_limit_active` + `visible_search_tools_occurrences`（`visible_tool_specs`） | `search_tools` 在目录内任意位置、任意 `limit` 下输出中**恰好出现 1 次**（不重复、不丢失） |
+| `should_append_dynamic_tool` | `should_append_dynamic_tool`（Harness `merge_unique_tools`） | 动态工具按回合合并不追加空名、不重复同名 Schema |
+
+此外 Kani 还覆盖了字符/数值/有界切片性质（未在 Rattle 侧单列）：
+- `custom_tool_name_char_ok` / `custom_tool_name_len_ok` / `custom_tool_name_ok_flags`：对**全部 Unicode 标量 `char`**
+  符号输入证明仅放行 `[A-Za-z0-9_-]`，长度严格 `1..=64`（生产接线：`custom_name_ok`）。
+- `all_ascii_digits_nonempty`：对有界符号字节切片证明「非空且全 ASCII 数字」判定（生产接线：`canonical_agent_key` 的 `worker-*` 槽位归一）。
+
+字符串解析类函数（如 `parse_skill_mcps` 完整 YAML frontmatter 解析）含变长堆分配与字符串切分，不适合无界 CBMC 展开，
+目前由 `ruoyi-contract` 单元测试与 `agent_contract` / 集成测试覆盖。
 
 ## 在 x86-64 Linux 上验证的步骤
 
