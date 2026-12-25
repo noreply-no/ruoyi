@@ -4093,7 +4093,6 @@ registerAdminViews({ views, api, esc, dataTable, badge, toast, openModal, closeM
   if (!views.knowledge) views.knowledge = aliasView("intel", "#kb-section");
   views.clash = aliasView("proxy", "#clash-section");
   views.ssh = aliasView("proxy", "#ssh-section");
-  views.c2 = aliasView("redteam", "#c2-section");
   views.payload = aliasView("redteam", "#payload-section");
   views["asset-intercept"] = aliasView("intercept", "#asset-intercept-section");
 

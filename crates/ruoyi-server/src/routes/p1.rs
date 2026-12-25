@@ -1240,6 +1240,9 @@ pub const FORCED_READONLY_TOOLS: &[&str] = &[
     "get_vuln",
     "search_recent_critical",
     "get_poc",
+    "sliver_status",
+    "sliver_recipe",
+    "sliver_profile",
 ];
 
 /// 按 Agent 配置装配领域工具集（与运行期 `agent_policy_allows` 共用同一允许集合来源 `agent_base_allowed_names`）：

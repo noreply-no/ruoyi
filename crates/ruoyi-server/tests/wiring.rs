@@ -277,8 +277,8 @@ async fn agent_visibility_honeyguard_opsec_and_llmguard() {
     let inv = ruoyi_server::hostenv::inventory(&state, false).await;
     assert_eq!(
         inv["total"].as_u64(),
-        Some(106),
-        "catalog must stay 106 tools"
+        Some(108),
+        "catalog must stay 108 tools"
     );
     let vis_hostfix = call(
         &app,
@@ -291,7 +291,7 @@ async fn agent_visibility_honeyguard_opsec_and_llmguard() {
     .1;
     assert_eq!(
         vis_hostfix["data"]["hostTools"]["total"].as_u64(),
-        Some(106),
+        Some(108),
         "visibility API should expose hostTools summary: {vis_hostfix}"
     );
     assert_eq!(
@@ -396,7 +396,7 @@ async fn agent_visibility_honeyguard_opsec_and_llmguard() {
         .unwrap();
     assert!(hg_acts >= 1, "honeyguard activity recorded");
 
-    // 专家工具真实可调用：graph_overview 返回本机可用工具摘要，hostenv_inventory 返回 106 项体检，漏洞情报查询可执行。
+    // 专家工具真实可调用：graph_overview 返回本机可用工具摘要，hostenv_inventory 返回 108 项体检，漏洞情报查询可执行。
     let rc_graph = ruoyi_harness::ToolExecutor::execute(
         &exec,
         "c-host-graph",
@@ -427,7 +427,7 @@ async fn agent_visibility_honeyguard_opsec_and_llmguard() {
         rc_hinv.stderr
     );
     assert!(
-        rc_hinv.stdout.contains("\"total\":106"),
+        rc_hinv.stdout.contains("\"total\":108"),
         "hostenv_inventory output: {}",
         rc_hinv.stdout
     );

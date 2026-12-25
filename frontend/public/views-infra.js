@@ -131,6 +131,336 @@ views.proxy = async (el) => {
 };
 
 // ---------------- P2：回连与原生 C2 / Payload Lab / OAST ----------------
+// ---------------- 监听器 / C2 集成页（Sliver C2 集成桥 + c2profile 画像 + C2 出口配置 + 回连接收器） ----------------
+views.c2 = async (el) => {
+  const linesToList = (txt) => (txt || "").split(/[\n,;]/).map((x) => x.trim()).filter(Boolean);
+  const linesToMap = (txt, sep) => {
+    const out = {};
+    for (const line of (txt || "").split("\n")) {
+      const i = line.indexOf(sep);
+      if (i <= 0) continue;
+      const k = line.slice(0, i).trim();
+      if (k) out[k] = line.slice(i + 1).trim();
+    }
+    return Object.keys(out).length ? out : {};
+  };
+  const fmtBytes = (n) => {
+    const v = Number(n) || 0;
+    if (v < 1024) return v + " B";
+    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
+    return (v / 1024 / 1024).toFixed(1) + " MB";
+  };
+  const copyText = async (text) => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); return; } catch (_) { /* fallback below */ }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  };
+
+  el.innerHTML =
+    '<div class="card" id="sliver-bridge-card"><div class="card-head"><b>Sliver C2 集成桥</b><span class="hint"><button class="btn btn-sm" id="sv-refresh">刷新状态</button></span></div><div class="card-body">' +
+    '<p class="hint" style="margin:0 0 10px">Sliver 是外部 C2 框架：平台不自建交互式 C2，只提供 <b>安装/使用配方</b> 与 <b>自定义 c2profile 流量画像</b>。会话控制在 Bash 里用 <code>sliver-client</code> 完成；生成植入体时带 <code>--c2profile</code> 使用自定义画像（不要用默认 HTTP profile）。平台只落配方与画像，不接住 Sliver 的回连流量（回连接收用 <code>listener_start</code>）。</p>' +
+    '<div id="sv-status" class="meta-row">加载中…</div>' +
+    '<pre class="code" id="sv-recipe" style="margin-top:8px"></pre></div></div>' +
+
+    '<div class="card" id="sliver-profile-card"><div class="card-head"><b>自定义流量画像（c2profile）</b><span class="hint">不回落 Sliver 默认指纹；UA/路径/文件名/后缀须显式给出</span></div><div class="card-body">' +
+    '<div class="form-grid" style="margin-bottom:8px"><label>画像名<br><input id="sv-name" placeholder="例如 wp-assets"/></label><label>User-Agent（必填，勿用默认）<br><input id="sv-ua" placeholder="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0"/></label></div>' +
+    '<div class="form-grid" style="margin-bottom:8px"><label>回调路径池（每行/逗号一条）<br><textarea id="sv-paths" rows="3" class="mono" placeholder="/static/js/app.js&#10;/static/css/style.css"></textarea></label><label>文件名池<br><textarea id="sv-files" rows="3" class="mono" placeholder="app.js, style.css"></textarea></label><label>后缀池<br><textarea id="sv-ext" rows="3" class="mono">.js, .css, .png</textarea></label></div>' +
+    '<div class="form-grid" style="margin-bottom:8px"><label>额外请求头（每行 Name: Value）<br><textarea id="sv-headers" rows="2" class="mono" placeholder="Referer: https://example.com/"></textarea></label><label>附加 query 参数（每行 k=v）<br><textarea id="sv-params" rows="2" class="mono" placeholder="v=1"></textarea></label><label>cookie 池（每行一条）<br><textarea id="sv-cookies" rows="2" class="mono" placeholder="sid=1"></textarea></label></div>' +
+    '<div class="form-grid" style="margin-bottom:8px"><label>回连域名（命令提示用）<br><input id="sv-domain" placeholder="c2.example.com"/></label><label>目标 OS<br><select id="sv-os"><option value="linux">linux</option><option value="windows">windows</option><option value="darwin">darwin</option></select></label><label>目标架构<br><select id="sv-arch"><option value="amd64">amd64</option><option value="arm64">arm64</option></select></label><label>Nonce 位置<br><select id="sv-nonce"><option value="query">query</option><option value="path">path</option></select></label></div>' +
+    '<div class="meta-row" style="margin-bottom:8px"><label><input type="checkbox" id="sv-rvh" checked/> 随机化响应头版本（random_version_headers）</label></div>' +
+    '<div class="meta-row"><button class="btn btn-primary" id="sv-gen">生成 c2profile JSON</button><button class="btn" id="sv-dl" disabled>下载 JSON</button><button class="btn" id="sv-copy" disabled>复制 JSON</button></div>' +
+    '<div id="sv-result" style="display:none;margin-top:10px"><div class="meta-row" id="sv-result-title" style="margin-bottom:4px"></div><pre class="code" id="sv-json" style="max-height:320px;overflow:auto"></pre><pre class="code" id="sv-cmds" style="margin-top:8px"></pre></div>' +
+    '</div></div>' +
+
+    '<div class="card" id="c2-config-card"><div class="card-head"><b>C2 出口配置</b><span class="hint">决定反弹 shell / listener 回连地址解析方式</span></div><div class="card-body">' +
+    '<p class="hint" style="margin:0 0 10px">决定反弹 shell / OOB 该连哪里：<b>direct</b>=本机可达（零配置）；<b>ssh</b>=本机无公网+公网中转机，平台自动建 SSH 反向隧道；<b>manual</b>=已有手工转发，只展示中转地址。agent 调 <code>listener_start</code> 时回连地址以此配置解析。</p>' +
+    '<div class="form-grid" style="margin-bottom:8px">' +
+    '<label>模式<br><select id="c2cfg-mode"><option value="direct">direct · 本机可达</option><option value="ssh">ssh · 公网中转机托管</option><option value="manual">manual · 已有手工转发</option></select></label>' +
+    '<label id="c2cfg-host-wrap">中转机公网地址（回显给目标的 LHOST）<br><input id="c2cfg-host" placeholder="例如 1.2.3.4"/></label>' +
+    '<label id="c2cfg-iface-wrap">出口网卡（可选，留空自动取默认路由源地址）<br><input id="c2cfg-iface" placeholder="例如 eth0"/></label></div>' +
+    '<div class="form-grid" id="c2cfg-ssh-wrap" style="margin-bottom:8px">' +
+    '<label>中转机 SSH（user@host[:port]）<br><input id="c2cfg-ssh" placeholder="root@1.2.3.4:22"/></label>' +
+    '<label>SSH 密码<br><input type="password" id="c2cfg-pass" placeholder="留空保持不变"/></label>' +
+    '<label>SSH 私钥路径（可选，与密码二选一）<br><input id="c2cfg-key" placeholder="/root/.ssh/id_rsa"/></label></div>' +
+    '<div class="meta-row"><button class="btn btn-primary" id="c2cfg-save">保存配置</button><span id="c2cfg-cur" class="hint"></span></div>' +
+    '</div></div>' +
+
+    '<div class="card" id="c2-listeners-card"><div class="card-head"><b id="ls-title">回连接收器（0）</b><span class="hint"><button class="btn btn-sm" id="ls-refresh">刷新</button> <button class="btn btn-sm" id="go-redteam">原生 C2</button> <button class="btn btn-sm" id="go-payload">Payload Lab</button></span></div><div class="card-body">' +
+    '<div class="form-grid" style="margin-bottom:8px">' +
+    '<input id="ls-name" placeholder="名称（例如 shell-main，1-64 字符）"/>' +
+    '<input id="ls-port" placeholder="端口（1024-65535，或 0 随机）" value=""/>' +
+    '<select id="ls-mode"><option value="">默认（跟随 C2 出口配置）</option><option value="direct">direct</option><option value="ssh">ssh</option><option value="manual">manual</option></select>' +
+    '<input id="ls-cb" placeholder="手工回连地址（manual 可填，如 1.2.3.4:4444）"/>' +
+    '<button class="btn btn-primary" id="ls-start">启动回连接收器</button></div>' +
+    '<p class="hint" style="margin:0 0 10px">绑定 0.0.0.0（外部目标可回连），保持连接不断开并捕获最多 64KB 预览。交互式 shell 操作可在 Bash 用 nc/socat 连接本地端口，Sliver 会话用 sliver-client。</p>' +
+    '<div id="ls-list"></div>' +
+    '</div></div>';
+
+  const $el = (id) => el.querySelector("#" + id);
+  let sliverResult = null;
+  let c2Cfg = { mode: "direct", has_pass: false };
+  let expanded = null;
+  let lastLsSig = "";
+
+  const renderSliverStatus = (st) => {
+    const row = (label, s) =>
+      '<div class="meta-row" style="margin-bottom:4px"><span style="display:inline-block;min-width:110px" class="hint">' + esc(label) + '</span>' +
+      (s && s.available ? badge("已安装", "st-completed") : badge("未安装", "tier")) +
+      '<code class="mono">' + esc((s && s.bin) || label) + '</code><span class="hint">' + esc((s && s.purpose) || "") + "</span></div>";
+    $el("sv-status").innerHTML = row("sliver-client", st && st.client) + row("sliver-server", st && st.server) +
+      '<div class="meta-row"><button class="btn btn-sm" id="sv-go-hostenv">去宿主环境安装</button></div>';
+    $el("sv-recipe").textContent = (st && st.recipe) || "";
+    const goBtn = $el("sv-go-hostenv");
+    if (goBtn) goBtn.onclick = () => navigate("tools");
+  };
+
+  const loadSliverStatus = async () => {
+    try {
+      const r = await api("/business/sliver/status");
+      renderSliverStatus(r.data || {});
+    } catch (e) {
+      $el("sv-status").innerHTML = '<span class="hint">加载 Sliver 桥状态失败：' + esc(e.message) + "</span>";
+    }
+  };
+
+  const renderC2Cfg = () => {
+    const m = c2Cfg.mode || "direct";
+    $el("c2cfg-mode").value = m;
+    $el("c2cfg-host-wrap").style.display = m === "direct" ? "none" : "";
+    $el("c2cfg-ssh-wrap").style.display = m === "ssh" ? "" : "none";
+    $el("c2cfg-iface-wrap").style.display = m === "direct" ? "" : "none";
+    $el("c2cfg-host").value = c2Cfg.host || "";
+    $el("c2cfg-ssh").value = c2Cfg.ssh || "";
+    $el("c2cfg-key").value = c2Cfg.key || "";
+    $el("c2cfg-iface").value = c2Cfg.iface || "";
+    $el("c2cfg-pass").value = "";
+    $el("c2cfg-pass").placeholder = c2Cfg.has_pass ? "已设置（留空保持不变）" : "中转机 SSH 密码";
+    $el("c2cfg-cur").textContent = "当前模式：" + m + (c2Cfg.ssh ? " · " + c2Cfg.ssh : "") + (c2Cfg.host ? " · " + c2Cfg.host : "");
+  };
+
+  const loadC2Cfg = async () => {
+    try {
+      const r = await api("/business/c2/config");
+      c2Cfg = r.data || { mode: "direct" };
+      renderC2Cfg();
+    } catch (e) {
+      toast("加载 C2 配置失败：" + e.message, "err");
+    }
+  };
+
+  const renderSessions = async (name) => {
+    const box = $el("sess-" + name);
+    if (!box) return;
+    box.innerHTML = '<div class="hint" style="padding:6px">加载会话中…</div>';
+    try {
+      const r = await api("/business/listener/" + encodeURIComponent(name) + "/sessions");
+      const rows = r.data || [];
+      if (!rows.length) {
+        box.innerHTML = '<div class="hint" style="padding:6px">暂无回连会话</div>';
+        return;
+      }
+      box.innerHTML = rows.map((s) =>
+        '<details style="border-top:1px solid rgba(128,128,128,.2);padding:6px 4px"><summary style="cursor:pointer">' +
+        (s.open ? badge("在线", "st-completed") : badge("已断开", "tier")) + ' ' +
+        '<b class="mono">' + esc(s.remote || s.remoteAddr || "") + '</b> ' +
+        '<span class="hint">接入 ' + esc(s.connected_at || s.createTime || "") + ' · ' + fmtBytes(s.bytes_in != null ? s.bytes_in : s.bytes) + '</span>' +
+        '</summary><pre class="code" style="margin-top:6px;max-height:220px;overflow:auto">' + esc(s.preview || "（无捕获内容）") + '</pre></details>'
+      ).join("");
+    } catch (e) {
+      box.innerHTML = '<div class="hint" style="padding:6px">加载会话失败：' + esc(e.message) + "</div>";
+    }
+  };
+
+  const renderListenerList = (listeners, forceSessions) => {
+    $el("ls-title").textContent = "回连接收器（" + listeners.length + "）";
+    if (!listeners.length) {
+      $el("ls-list").innerHTML = '<p class="hint">暂无运行中的回连接收器。启动后监听 0.0.0.0，目标回连可在此查看。</p>';
+      return;
+    }
+    $el("ls-list").innerHTML = listeners.map((l) =>
+      '<div style="border:1px solid rgba(128,128,128,.25);border-radius:6px;padding:8px;margin-bottom:8px"><div class="meta-row">' +
+      badge(l.name, "tier") + ' <b class="mono">:' + l.port + "</b> " +
+      '<span class="hint">起于 ' + esc(l.started_at || l.startedAt || "") + "</span> " +
+      (l.openSessions > 0 ? badge(l.openSessions + " 在线 / 共 " + l.sessions + " 会话", "st-completed") : badge(l.sessions + " 会话", "tier")) +
+      '<span style="flex:1"></span>' +
+      '<button class="btn btn-sm" data-lsexp="' + esc(l.name) + '">' + (expanded === l.name ? "收起会话" : "查看会话") + "</button> " +
+      '<button class="btn btn-sm btn-danger" data-lsstop="' + esc(l.name) + '">停止</button></div>' +
+      '<div class="hint mono" style="margin-top:4px">模式 ' + esc(l.mode || "direct") + ' · 回连地址 ' + esc(l.callbackAddr || "") + '</div>' +
+      (expanded === l.name ? '<div id="sess-' + esc(l.name) + '" style="margin-top:6px"></div>' : "") +
+      "</div>"
+    ).join("");
+    if (expanded) {
+      const stillThere = listeners.some((l) => l.name === expanded);
+      if (stillThere && (forceSessions || !lastLsSig)) renderSessions(expanded);
+    }
+  };
+
+  const loadListeners = async (forceSessions = false) => {
+    try {
+      const r = await api("/business/listener/list");
+      const listeners = r.data || [];
+      const sig = JSON.stringify(listeners.map((l) => [l.name, l.port, l.sessions, l.openSessions]));
+      if (sig !== lastLsSig || forceSessions) {
+        lastLsSig = sig;
+        renderListenerList(listeners, forceSessions);
+      } else {
+        $el("ls-title").textContent = "回连接收器（" + listeners.length + "）";
+      }
+    } catch (e) {
+      // 轮询失败不刷屏；手动刷新时由按钮提示
+    }
+  };
+
+  $el("sv-refresh").onclick = () => loadSliverStatus();
+  $el("c2cfg-mode").onchange = () => {
+    const m = $el("c2cfg-mode").value;
+    $el("c2cfg-host-wrap").style.display = m === "direct" ? "none" : "";
+    $el("c2cfg-ssh-wrap").style.display = m === "ssh" ? "" : "none";
+    $el("c2cfg-iface-wrap").style.display = m === "direct" ? "" : "none";
+  };
+  $el("c2cfg-save").onclick = async () => {
+    const mode = $el("c2cfg-mode").value;
+    const patch = { mode };
+    if (mode === "manual" || mode === "ssh") patch.host = $el("c2cfg-host").value.trim();
+    if (mode === "ssh") {
+      patch.ssh = $el("c2cfg-ssh").value.trim();
+      patch.key = $el("c2cfg-key").value.trim();
+      const p = $el("c2cfg-pass").value;
+      if (p !== "") patch.password = p;
+    }
+    if (mode === "direct") patch.iface = $el("c2cfg-iface").value.trim();
+    try {
+      const r = await api("/business/c2/config", { method: "PUT", body: patch });
+      c2Cfg = r.data || c2Cfg;
+      renderC2Cfg();
+      toast("C2 出口配置已保存");
+    } catch (e) {
+      toast("保存 C2 出口配置失败：" + e.message, "err");
+    }
+  };
+
+  $el("sv-gen").onclick = async () => {
+    const payload = {
+      name: $el("sv-name").value.trim(),
+      user_agent: $el("sv-ua").value.trim(),
+      paths: linesToList($el("sv-paths").value),
+      files: linesToList($el("sv-files").value),
+      extensions: linesToList($el("sv-ext").value),
+      headers: linesToMap($el("sv-headers").value, ":"),
+      cookies: linesToList($el("sv-cookies").value),
+      url_parameters: linesToMap($el("sv-params").value, "="),
+      random_version_headers: $el("sv-rvh").checked,
+      nonce_mode: $el("sv-nonce").value,
+      http_domain: $el("sv-domain").value.trim(),
+      os: $el("sv-os").value,
+      arch: $el("sv-arch").value,
+    };
+    try {
+      const r = await api("/business/sliver/profile", { method: "POST", body: payload });
+      sliverResult = r.data;
+      $el("sv-result").style.display = "block";
+      $el("sv-result-title").textContent = (sliverResult.name || "profile") + ".json";
+      $el("sv-json").textContent = sliverResult.json || JSON.stringify(sliverResult.profile, null, 2);
+      $el("sv-cmds").textContent = (sliverResult.commands || []).join("\n");
+      $el("sv-dl").disabled = false;
+      $el("sv-copy").disabled = false;
+      toast("已生成 c2profile JSON");
+    } catch (e) {
+      toast("生成失败：" + e.message, "err");
+    }
+  };
+  $el("sv-dl").onclick = () => {
+    if (!sliverResult) return;
+    const blob = new Blob([sliverResult.json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = (sliverResult.name || "c2profile") + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+  $el("sv-copy").onclick = async () => {
+    if (!sliverResult) return;
+    try {
+      await copyText(sliverResult.json);
+      toast("已复制 c2profile JSON");
+    } catch (e) {
+      toast("复制失败：" + e.message, "err");
+    }
+  };
+
+  $el("ls-refresh").onclick = () => loadListeners(true);
+  $el("go-redteam").onclick = () => navigate("redteam");
+  $el("go-payload").onclick = () => navigate("payload");
+  $el("ls-start").onclick = async () => {
+    const name = $el("ls-name").value.trim();
+    const rawPort = $el("ls-port").value.trim();
+    const port = rawPort === "" ? 0 : Number(rawPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535 || (port !== 0 && port < 1024)) {
+      return toast("端口须为 1024-65535（或 0 随机分配）的整数", "err");
+    }
+    try {
+      const r = await api("/business/listener/start", {
+        method: "POST",
+        body: { name, port, mode: $el("ls-mode").value, callbackAddr: $el("ls-cb").value.trim() },
+      });
+      const d = r.data || {};
+      toast("已启动 " + (d.name || name) + "，回连地址 " + (d.connect_back ? d.connect_back.lhost + ":" + d.connect_back.lport : d.port));
+      $el("ls-name").value = "";
+      $el("ls-port").value = "";
+      expanded = d.name || null;
+      await loadListeners(true);
+    } catch (e) {
+      toast("启动失败：" + e.message, "err");
+    }
+  };
+
+  $el("ls-list").onclick = async (ev) => {
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    const d = btn.dataset;
+    if (d.lsexp) {
+      expanded = expanded === d.lsexp ? null : d.lsexp;
+      lastLsSig = "";
+      await loadListeners(true);
+      return;
+    }
+    if (d.lsstop) {
+      if (!window.confirm("停止监听器「" + d.lsstop + "」？端口立即关闭，会话数据保留留档。")) return;
+      try {
+        const r = await api("/business/listener/" + encodeURIComponent(d.lsstop) + "/stop", { method: "POST", body: {} });
+        const data = r.data || {};
+        const n = Array.isArray(data.sessions) ? data.sessions.length : 0;
+        toast("已停止 " + (data.stopped || d.lsstop) + "（" + n + " 条会话已留档）");
+        if (expanded === d.lsstop) expanded = null;
+        lastLsSig = "";
+        await loadListeners(true);
+      } catch (e) {
+        toast("停止失败：" + e.message, "err");
+      }
+    }
+  };
+
+  await Promise.all([loadSliverStatus(), loadC2Cfg(), loadListeners(true)]);
+  const timer = setInterval(() => {
+    if (!el.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    void loadListeners(false);
+  }, 10000);
+};
+
 views.redteam = async (el) => {
   const [ls, c2l, c2s, c2e, tpl, builds, oasts] = await Promise.all([
     api("/business/listener/list"),

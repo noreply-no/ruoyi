@@ -331,14 +331,54 @@ impl MitmState {
 
 // ==================== 回连 listener 注册表 ====================
 
+/// 单个回连会话的实时记录（preview_bytes 上限 64KB，防数据泵灌爆内存）。
+#[derive(Clone, Debug)]
+pub struct ListenerSessionRecord {
+    pub id: String,
+    pub remote: String,
+    pub connected_at: String,
+    pub last_active: String,
+    pub bytes_in: u64,
+    pub preview_bytes: Vec<u8>,
+    pub open: bool,
+}
+
+impl ListenerSessionRecord {
+    pub fn to_json(&self) -> serde_json::Value {
+        let preview = String::from_utf8_lossy(&self.preview_bytes).to_string();
+        serde_json::json!({
+            "id": self.id,
+            "remote": self.remote,
+            "connected_at": self.connected_at,
+            "last_active": self.last_active,
+            "bytes_in": self.bytes_in,
+            "preview": preview,
+            "open": self.open,
+            // 兼容 ruoyi 既有 camelCase 字段
+            "sessionId": self.id,
+            "remoteAddr": self.remote,
+            "bytes": self.bytes_in,
+            "createTime": self.connected_at,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct ListenerHandle {
     pub port: u16,
     pub stop: Arc<AtomicBool>,
+    /// 关闭通知（停止监听器时立即唤醒 accept 与各会话读任务释放连接）
+    pub cancel: tokio::sync::watch::Sender<bool>,
+    /// accept 循环 JoinHandle：停止时先 abort 并 await，确保监听 socket 同步关闭后再返回。
+    pub accept_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub started_at: String,
     /// direct | manual | ssh
     pub mode: String,
-    /// 解析后的回连地址（manual/ssh 模式由配置/跳板解析）
+    /// 解析后的回连地址字符串（兼容字段）
     pub callback: String,
+    /// 结构化回连参数 { mode, lhost, lport, via }
+    pub connect_back: serde_json::Value,
+    pub sessions: Arc<Mutex<Vec<ListenerSessionRecord>>>,
 }
 
 #[derive(Default)]

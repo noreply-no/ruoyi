@@ -14,6 +14,7 @@ pub mod artifact_data;
 pub mod asset_guard;
 pub mod audit;
 pub mod auth;
+pub mod c2_relay;
 pub mod capabilities;
 pub mod context;
 pub mod engine;
@@ -36,6 +37,7 @@ pub mod routes;
 pub mod sandbox;
 pub mod scheduler;
 pub mod secret;
+pub mod sliver;
 pub mod state;
 pub mod state_md;
 pub mod storage;
@@ -1287,6 +1289,18 @@ pub fn build_router(state: AppState) -> Router {
         // ---------- P2：listener / 原生 C2 / Payload Lab / OAST ----------
         .route("/business/listener/list", get(routes::p2::listener_list))
         .route("/business/listener/start", post(routes::p2::listener_start))
+        .route(
+            "/business/sliver/status",
+            get(routes::c2bridge::sliver_status),
+        )
+        .route(
+            "/business/sliver/profile",
+            post(routes::c2bridge::sliver_profile),
+        )
+        .route(
+            "/business/c2/config",
+            get(routes::c2bridge::c2_config_get).put(routes::c2bridge::c2_config_put),
+        )
         .route(
             "/business/listener/{name}/sessions",
             get(routes::p2::listener_sessions),

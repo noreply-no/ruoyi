@@ -1,4 +1,4 @@
-//! 宿主环境体检（对齐 `hosttools`）：106 项工具/协议库统一目录 + PATH/路径/Python 模块探测，
+//! 宿主环境体检（对齐 `hosttools`）：108 项工具/协议库统一目录 + PATH/路径/Python 模块探测，
 //! 并驱动「宿主环境」页面与 Agent 提示（`cached_summary_text` 注入可用工具与用途）。
 //!
 //! 同一份 catalog 同时给出缺失时的安装提示；环境检测结果缓存 30 秒，`refresh=1` 强制刷新。
@@ -822,6 +822,28 @@ pub const CATALOG: &[ToolDef] = &[
         purpose: "SSH 隧道直连远端网段(路由级 pivot)",
     },
     ToolDef {
+        name: "sliver-client",
+        bin: "",
+        category: "pivot",
+        kind: "github",
+        apt: "",
+        pip: "",
+        detect: "",
+        repo: "BishopFox/sliver",
+        purpose: "Sliver C2 客户端(控制台/生成植入体/导入自定义 c2profile)",
+    },
+    ToolDef {
+        name: "sliver-server",
+        bin: "",
+        category: "pivot",
+        kind: "github",
+        apt: "",
+        pip: "",
+        detect: "",
+        repo: "BishopFox/sliver",
+        purpose: "Sliver C2 服务端(监听器/会话；配合自定义 c2profile)",
+    },
+    ToolDef {
         name: "notify",
         bin: "",
         category: "oob",
@@ -1459,7 +1481,7 @@ pub fn hostd_info(state: &AppState) -> Value {
     })
 }
 
-/// 106 项工具体检（缓存 30 秒；`refresh=true` 强制刷新）。
+/// 108 项工具体检（缓存 30 秒；`refresh=true` 强制刷新）。
 pub async fn inventory(state: &AppState, refresh: bool) -> Value {
     if !refresh {
         let cache = state.hostenv_cache.lock();
@@ -1624,7 +1646,7 @@ pub fn cached_summary_text(state: &AppState, max_chars: usize) -> String {
                 .collect()
         })
         .unwrap_or_default();
-    let total = val["total"].as_u64().unwrap_or(106);
+    let total = val["total"].as_u64().unwrap_or(108);
     let available = val["available"]
         .as_u64()
         .unwrap_or(avail_lines.len() as u64);
@@ -1669,7 +1691,7 @@ mod tests {
 
     #[test]
     fn catalog_size_and_all_categories() {
-        assert_eq!(CATALOG.len(), 106);
+        assert_eq!(CATALOG.len(), 108);
         let mut seen = std::collections::HashSet::new();
         for t in CATALOG {
             assert!(

@@ -2,7 +2,7 @@
 //! TLS 证书（自签/导入/ACME 订单/MITM CA）、宿主环境安装修复（hostenv/hostd）、自更新、i18n、遥测。
 
 use crate::auth::{CurrentUser, require};
-use crate::state::{AppState, ListenerHandle};
+use crate::state::AppState;
 use crate::util::{ApiResp, body_i64, body_str, client_ip, db_err, json_ok, mask_key};
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
@@ -15,11 +15,7 @@ use ruoyi_core::time::now_string;
 use ruoyi_store::db::parse_ids;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 // ==================== 通用辅助 ====================
 
@@ -1019,191 +1015,73 @@ pub async fn listener_list(
     Extension(user): Extension<CurrentUser>,
 ) -> ApiResp {
     require(&user, "business:task:query")?;
-    let running = state.listeners.list();
-    let mut out = Vec::new();
-    for (name, h) in running {
-        let sessions = state
-            .db
-            .query_i64(
-                "SELECT COUNT(*) FROM biz_listener_session WHERE listener = ?",
-                &[json!(name)],
-            )
-            .unwrap_or(0);
-        out.push(json!({ "name": name, "port": h.port, "addr": format!("127.0.0.1:{}", h.port), "mode": h.mode, "callbackAddr": h.callback, "running": true, "sessions": sessions }));
-    }
+    let out = crate::c2_relay::list_running_listeners(&state);
     json_ok(RuoYi::ok_data(Value::Array(out)))
 }
 
-/// POST /business/listener/start — 启动 TCP 回连接收器（port=0 时随机端口）
+/// POST /business/listener/start — 启动 TCP 回连接收器（0.0.0.0 监听，port=0 时随机端口，固定端口 1024-65535）
 pub async fn listener_start(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Json(body): Json<Value>,
 ) -> ApiResp {
     require(&user, "business:task:edit")?;
-    let name = {
-        let n = body_str(&body, "name");
-        if n.is_empty() {
-            format!(
-                "listener-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..6]
-            )
-        } else {
-            n
-        }
-    };
-    if state.listeners.get(&name).is_some() {
-        return Err(ApiError::warn(format!("listener {name} 已在运行")));
+    let raw_port = body
+        .get("port")
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .unwrap_or(0);
+    if !(0..=65535).contains(&raw_port) {
+        return Err(ApiError::bad_request(
+            "port 须为 0-65535（固定端口须 >=1024）",
+        ));
     }
-    let port = body.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-    let mode = {
-        let m = body_str(&body, "mode").to_lowercase();
-        if m.is_empty() { "direct".into() } else { m }
-    };
-    if !matches!(mode.as_str(), "direct" | "manual" | "ssh") {
+    let mode = body_str(&body, "mode");
+    if !mode.trim().is_empty()
+        && !matches!(
+            mode.trim().to_lowercase().as_str(),
+            "direct" | "manual" | "ssh"
+        )
+    {
         return Err(ApiError::bad_request("mode 仅支持 direct/manual/ssh"));
     }
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .await
-        .map_err(|e| ApiError::error(format!("监听失败: {e}")))?;
-    let local_port = listener
-        .local_addr()
-        .map_err(|e| ApiError::error(e.to_string()))?
-        .port();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
-    let st = state.clone();
-    let name2 = name.clone();
-    tokio::spawn(async move {
-        loop {
-            if stop2.load(Ordering::SeqCst) {
-                break;
-            }
-            match tokio::time::timeout(Duration::from_millis(200), listener.accept()).await {
-                Ok(Ok((mut stream, peer))) => {
-                    let mut buf = vec![0u8; 512];
-                    let n = match tokio::time::timeout(
-                        Duration::from_millis(400),
-                        stream.read(&mut buf),
-                    )
-                    .await
-                    {
-                        Ok(Ok(n)) => n,
-                        _ => 0,
-                    };
-                    let raw = &buf[..n];
-                    let preview = String::from_utf8_lossy(raw)
-                        .chars()
-                        .take(200)
-                        .collect::<String>();
-                    let _ = st.db.insert(
-                        "biz_listener_session",
-                        &[
-                            ("listener", json!(name2)),
-                            ("remote_addr", json!(peer.to_string())),
-                            ("local_port", json!(local_port)),
-                            ("preview", json!(preview)),
-                            ("bytes", json!(n as i64)),
-                            ("create_time", json!(now_string())),
-                        ],
-                    );
-                    let _ = stream.write_all(b"ruoyi-listener: received\n").await;
-                }
-                Ok(Err(_)) => break,
-                Err(_) => continue,
-            }
-        }
-    });
-    // 解析回连地址：direct=本机地址；manual=运营者提供的外网转发地址；ssh=经当前激活 SSH 跳板的反向隧道
-    let callback = match mode.as_str() {
-        "manual" => {
-            let c = body_str(&body, "callbackAddr");
-            if c.is_empty() {
-                format!(
-                    "{}:{}",
-                    body_str(&body, "callbackHost"),
-                    body_str(&body, "callbackPort")
-                )
+    let callback_addr = {
+        let c = body_str(&body, "callbackAddr");
+        let c = if c.is_empty() {
+            body_str(&body, "callback_addr")
+        } else {
+            c
+        };
+        if c.is_empty() {
+            let h = body_str(&body, "callbackHost");
+            if h.is_empty() {
+                String::new()
             } else {
-                c
+                format!("{}:{}", h, body_str(&body, "callbackPort"))
             }
+        } else {
+            c
         }
-        "ssh" => {
-            let active = state
-                .db
-                .config_by_key("biz.egress.active")
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0);
-            let egress = state
-                .db
-                .query_one(
-                    "SELECT name, host, username FROM biz_egress_ssh WHERE egress_id = ?",
-                    &[json!(active)],
-                )
-                .ok()
-                .flatten();
-            match egress {
-                Some(e) => {
-                    let remote_port = body
-                        .get("remotePort")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(local_port as u64) as u16;
-                    let tunnel = crate::capabilities::tunnel_start(
-                        &state,
-                        active,
-                        "reverse",
-                        local_port,
-                        remote_port,
-                    )
-                    .await
-                    .unwrap_or_else(|err| json!({ "ok": false, "error": err.msg }));
-                    if tunnel["ok"] == true {
-                        format!(
-                            "ssh://{}@{}:{} -> 127.0.0.1:{} (跳板 {}，反向隧道已启动)",
-                            e["username"].as_str().unwrap_or("ops"),
-                            e["host"].as_str().unwrap_or("jump"),
-                            remote_port,
-                            local_port,
-                            e["name"].as_str().unwrap_or("")
-                        )
-                    } else {
-                        format!(
-                            "ssh://{}@{}:{} -> 127.0.0.1:{} (跳板 {}；隧道未启动：{})",
-                            e["username"].as_str().unwrap_or("ops"),
-                            e["host"].as_str().unwrap_or("jump"),
-                            remote_port,
-                            local_port,
-                            e["name"].as_str().unwrap_or(""),
-                            tunnel["error"]
-                                .as_str()
-                                .or_else(|| tunnel["hints"]
-                                    .as_array()
-                                    .and_then(|a| a.first())
-                                    .and_then(|x| x.as_str()))
-                                .unwrap_or("环境缺少 ssh/sshpass")
-                        )
-                    }
-                }
-                None => format!("127.0.0.1:{local_port} (未配置激活 SSH 跳板，仅本机可达)"),
-            }
-        }
-        _ => format!("127.0.0.1:{local_port}"),
     };
-    state.listeners.insert(
-        &name,
-        ListenerHandle {
-            port: local_port,
-            stop,
-            mode: mode.clone(),
-            callback: callback.clone(),
-        },
-    );
-    json_ok(RuoYi::ok_msg_data(
-        "listener 已启动",
-        json!({ "name": name, "port": local_port, "addr": format!("127.0.0.1:{local_port}"), "mode": mode, "callbackAddr": callback }),
-    ))
+    let remote_port = body_i64(&body, "remotePort")
+        .max(body_i64(&body, "remote_port"))
+        .clamp(0, 65535) as u16;
+    let task_id = body_i64(&body, "taskId").max(body_i64(&body, "task_id"));
+    let params = crate::c2_relay::ListenerStartParams {
+        name: body_str(&body, "name"),
+        port: raw_port as u16,
+        mode,
+        callback_addr,
+        remote_port,
+        task_id,
+        actor: user.user_name.clone(),
+    };
+    match crate::c2_relay::start_callback_listener(&state, params).await {
+        Ok(v) => json_ok(RuoYi::ok_msg_data("listener 已启动", v)),
+        Err(e) => Err(ApiError::warn(e)),
+    }
 }
 
 pub async fn listener_sessions(
@@ -1212,13 +1090,7 @@ pub async fn listener_sessions(
     Path(name): Path<String>,
 ) -> ApiResp {
     require(&user, "business:task:query")?;
-    let rows = state
-        .db
-        .query_json(
-            "SELECT session_id AS sessionId, listener, remote_addr AS remoteAddr, local_port AS localPort, preview, bytes, create_time AS createTime FROM biz_listener_session WHERE listener = ? ORDER BY session_id DESC LIMIT 100",
-            &[json!(name)],
-        )
-        .map_err(db_err)?;
+    let rows = crate::c2_relay::listener_sessions(&state, &name, 200).unwrap_or_default();
     json_ok(RuoYi::ok_data(Value::Array(rows)))
 }
 
@@ -1228,12 +1100,12 @@ pub async fn listener_stop(
     Path(name): Path<String>,
 ) -> ApiResp {
     require(&user, "business:task:edit")?;
-    match state.listeners.remove(&name) {
-        Some(h) => {
-            h.stop.store(true, Ordering::SeqCst);
-            json_ok(RuoYi::ok_msg("listener 已停止"))
-        }
-        None => Err(ApiError::not_found("listener 不存在或未在运行")),
+    match crate::c2_relay::stop_callback_listener(&state, &name).await {
+        Ok(snap) => json_ok(RuoYi::ok_msg_data(
+            "listener 已停止",
+            json!({ "stopped": name.trim(), "sessions": snap }),
+        )),
+        Err(e) => Err(ApiError::not_found(e)),
     }
 }
 

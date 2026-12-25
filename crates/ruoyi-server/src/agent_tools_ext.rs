@@ -477,8 +477,8 @@ pub(super) fn extra_tool_specs() -> Vec<Value> {
         // ---------------- 回连 Listener ----------------
         tool(
             "listener_start",
-            "Start a TCP callback listener on 127.0.0.1 (port=0 picks a random port); returns name/port/addr/callbackAddr.",
-            json!({"name": {"type": "string"}, "port": {"type": "integer"}, "mode": {"type": "string"}}),
+            "Start a TCP callback listener on 0.0.0.0 (port=0 random ephemeral port, fixed ports 1024-65535). Resolve callback address by mode (direct/ssh/manual, defaults to C2 出口配置) and return name/port/connect_back/callbackAddr. Keeps connections open and captures up to 64KB preview per session; view via listener_sessions.",
+            json!({"name": {"type": "string", "description": "1-64 chars [A-Za-z0-9._-], auto-generated when blank"}, "port": {"type": "integer"}, "mode": {"type": "string", "description": "direct | ssh | manual (default: C2 出口配置)"}, "callback_addr": {"type": "string", "description": "manual mode callback address override"}, "remote_port": {"type": "integer", "description": "SSH/relay remote listen port (default: local port)"}}),
             &[],
         ),
         tool(
@@ -623,6 +623,40 @@ pub(super) fn extra_tool_specs() -> Vec<Value> {
             json!({"tool_id": {"type": "integer"}, "name": {"type": "string"}, "description": {"type": "string"}, "kind": {"type": "string"}, "definition": {"type": "object"}, "enabled": {"type": "boolean"}}),
             &["tool_id"],
         ),
+        // ---------------- Sliver C2 集成桥（只读，无副作用，不走审批） ----------------
+        tool(
+            "sliver_status",
+            "查看宿主机上 Sliver C2（sliver-client / sliver-server）是否已安装，并返回安装与使用配方。Sliver 是外部 C2 框架：平台不自建交互式 C2，会话控制请在 Bash 里用 sliver-client 完成；流量画像用 sliver_profile 生成自定义 c2profile（不要用 Sliver 默认 HTTP profile）。",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "sliver_recipe",
+            "返回 Sliver C2 的安装与使用配方（只返回文本，不执行任何命令）：安装、启动服务端、客户端连接、c2profile 导入、用自定义画像生成植入体。",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "sliver_profile",
+            "按给定参数生成 Sliver 自定义流量画像（c2profile JSON）：UA / 回调路径池 / 文件名池 / 后缀池 / 请求头 / cookie / URL 参数全部由你显式给出，不使用 Sliver 默认 HTTP profile（避免默认指纹被识别）。返回可直接 `c2profile import -f <name>.json -n <name>` 的 JSON 与后续命令。",
+            json!({
+                "name": {"type": "string", "description": "画像名（用于 c2profile import -n 与 generate --c2profile）"},
+                "user_agent": {"type": "string", "description": "自定义 User-Agent（必填，不要沿用 Sliver 默认值）"},
+                "paths": {"type": "string", "description": "回调路径池，每行或逗号分隔一条，例如 /static/js/app.js"},
+                "files": {"type": "string", "description": "随机文件名池，每行或逗号分隔，例如 app.js, style.css"},
+                "extensions": {"type": "string", "description": "路径后缀池，每行或逗号分隔，例如 .js, .css, .png"},
+                "headers": {"type": "string", "description": "可选：附加请求头，每行 Name: Value"},
+                "cookies": {"type": "string", "description": "可选：服务端下发 cookie 池，每行一条"},
+                "url_parameters": {"type": "string", "description": "可选：附加 query 参数，每行 k=v"},
+                "random_version_headers": {"type": "boolean", "description": "服务端是否随机化响应头版本"},
+                "nonce_mode": {"type": "string", "description": "nonce 放 query（默认）还是 path"},
+                "chrome_base_version": {"type": "integer", "description": "可选：UA 对应的 Chrome 版本号"},
+                "http_domain": {"type": "string", "description": "可选：生成植入体时的回连域名，用于命令提示"},
+                "os": {"type": "string", "description": "可选：目标系统（默认 linux）"},
+                "arch": {"type": "string", "description": "可选：目标架构（默认 amd64）"}
+            }),
+            &["name", "user_agent", "paths", "files", "extensions"],
+        ),
     ]
 }
 
@@ -699,7 +733,7 @@ impl AgentToolExecutor {
             "payload_generate" => self.tool_payload_generate(args),
             "payload_scan" => self.tool_payload_scan(args),
             "listener_start" => self.tool_listener_start(args).await,
-            "listener_stop" => self.tool_listener_stop(args),
+            "listener_stop" => self.tool_listener_stop(args).await,
             "listener_sessions" => self.tool_listener_sessions(args),
             // 网络 / 代理 / 认证 / 流量 / LLM / 宿主 / 白盒 / 管理
             "net_context" => self.tool_net_context(),
@@ -723,6 +757,9 @@ impl AgentToolExecutor {
             "update_mcp" => self.tool_update_mcp(args).await,
             "create_custom_tool" => self.tool_create_custom_tool(args),
             "update_custom_tool" => self.tool_update_custom_tool(args),
+            "sliver_status" => self.tool_sliver_status(args),
+            "sliver_recipe" => self.tool_sliver_recipe(args),
+            "sliver_profile" => self.tool_sliver_profile(args),
             other => Err(format!("unknown tool: {other}")),
         }
     }
